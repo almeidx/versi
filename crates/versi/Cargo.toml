@@ -12,6 +12,7 @@ versi-backend = { path = "../versi-backend" }
 versi-core = { path = "../versi-core" }
 versi-fnm = { path = "../versi-fnm" }
 versi-nvm = { path = "../versi-nvm" }
+versi-pnpm = { path = "../versi-pnpm" }
 versi-shell = { path = "../versi-shell" }
 
 iced = { version = "0.14.0", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "linux-theme-detection", "x11", "wayland", "tokio", "image", "svg"] }

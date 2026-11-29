@@ -1,0 +1,120 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+
+use tempfile::{TempDir, tempdir};
+use tokio::sync::mpsc;
+use versi_backend::{BackendError, InstallProgress, VersionManager};
+use versi_pnpm::PnpmBackend;
+
+/// A pnpm with Node.js 22.1.0 installed globally that logs what it is asked to change.
+const MOCK_PNPM: &str = r#"#!/usr/bin/env bash
+log_file="$PNPM_HOME/pnpm.log"
+case "$1" in
+  ls)
+    echo '[{"path":"/global/v11","private":true,"dependencies":{"node":{"from":"node","version":"22.1.0","path":"/global/v11/x/node_modules/node"},"wrangler":{"from":"wrangler","version":"4.0.0"}}}]'
+    ;;
+  remove)
+    echo "$*" >> "$log_file"
+    ;;
+  runtime)
+    echo "$*" >> "$log_file"
+    if [[ "$4" == "999.0.0" ]]; then
+      echo '{"time":1,"name":"pnpm","level":"error","code":"ERR_PNPM_NO_MATCH","message":"Could not find a Node.js version that satisfies 999.0.0"}' >&2
+      exit 1
+    fi
+    cat >&2 <<'OUT'
+{"time":1,"name":"pnpm:stage","level":"debug","stage":"resolution_started"}
+{"time":2,"name":"pnpm:fetching-progress","level":"debug","status":"started","attempt":1,"packageId":"node@runtime:22.2.0","size":1000}
+{"time":3,"name":"pnpm:fetching-progress","level":"debug","status":"in_progress","downloaded":400,"packageId":"node@runtime:22.2.0"}
+{"time":4,"name":"pnpm:progress","level":"debug","status":"fetched","packageId":"node@runtime:22.2.0"}
+OUT
+    ;;
+  *)
+    echo "unknown pnpm command: $1" >&2
+    exit 127
+    ;;
+esac
+"#;
+
+fn mock_backend() -> (TempDir, PnpmBackend, PathBuf) {
+    let home = tempdir().expect("create mock pnpm home");
+    let path = home.path().join("pnpm");
+    fs::write(&path, MOCK_PNPM).expect("write mock pnpm");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make mock executable");
+
+    let backend = PnpmBackend {
+        path,
+        home: home.path().to_path_buf(),
+    };
+    let log = home.path().join("pnpm.log");
+    (home, backend, log)
+}
+
+#[tokio::test]
+async fn uninstall_only_removes_the_version_that_is_installed() {
+    let (_home, backend, log) = mock_backend();
+
+    let installed = backend.list_installed().await.expect("list installed");
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].version.to_string(), "v22.1.0");
+    assert!(installed[0].is_default);
+
+    backend
+        .uninstall("v22.0.0")
+        .await
+        .expect("uninstalling a version that is not installed is a no-op");
+    assert!(!log.exists(), "pnpm must not be asked to remove anything");
+
+    backend.uninstall("v22.1.0").await.expect("uninstall");
+    assert_eq!(
+        fs::read_to_string(&log).expect("read log"),
+        "remove --global node\n"
+    );
+}
+
+#[tokio::test]
+async fn install_sets_the_global_runtime_and_reports_download_progress() {
+    let (_home, backend, log) = mock_backend();
+    let (progress_tx, mut progress_rx) = mpsc::channel(8);
+
+    backend
+        .install("v22.2.0", progress_tx)
+        .await
+        .expect("install");
+
+    assert_eq!(
+        fs::read_to_string(&log).expect("read log"),
+        "runtime set node 22.2.0 --global --reporter ndjson\n"
+    );
+    assert_eq!(
+        progress_rx.recv().await,
+        Some(InstallProgress::Downloading {
+            downloaded_bytes: 400,
+            total_bytes: 1000,
+        })
+    );
+    assert_eq!(progress_rx.recv().await, Some(InstallProgress::Extracting));
+}
+
+#[tokio::test]
+async fn set_default_keeps_the_installed_version_and_install_failures_carry_pnpms_message() {
+    let (_home, backend, log) = mock_backend();
+
+    backend.set_default("v22.1.0").await.expect("set default");
+    assert!(
+        !log.exists(),
+        "the installed version is already the default"
+    );
+
+    let error = backend
+        .set_default("v999.0.0")
+        .await
+        .expect_err("unknown version should fail");
+    assert_eq!(
+        error,
+        BackendError::CommandFailed {
+            stderr: "Could not find a Node.js version that satisfies 999.0.0".to_string(),
+        }
+    );
+}

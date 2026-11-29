@@ -255,6 +255,15 @@ fn release_lines(state: &MainState) -> Element<'_, Message> {
             }
         }
     }
+    if state.backend.capabilities().single_version && !env.version_groups.is_empty() {
+        rows = rows.push(
+            container(muted(format!(
+                "{} keeps a single global Node.js version. Installing another one replaces it.",
+                state.backend_name
+            )))
+            .padding([6, 12]),
+        );
+    }
 
     let installable = plan::installable_lines(
         &env.installed_versions,

@@ -78,3 +78,29 @@ jobs:
         env:
           VERSI_IT_NVM: "1"
         run: cargo test -p versi-nvm --test backend_integration -- --ignored --nocapture
+
+  pnpm-integration:
+    name: pnpm Integration (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: backend-integration-linux
+          cache-on-failure: true
+
+      - name: Install pnpm
+        run: npm install --global pnpm@latest
+
+      - name: Verify pnpm installation
+        run: pnpm --version
+
+      - name: Run pnpm backend integration tests
+        env:
+          VERSI_IT_PNPM: "1"
+        run: cargo test -p versi-pnpm --test backend_integration -- --ignored --nocapture

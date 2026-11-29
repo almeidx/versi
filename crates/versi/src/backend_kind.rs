@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub enum BackendKind {
     Fnm,
     Nvm,
+    Pnpm,
 }
 
 impl BackendKind {
@@ -14,6 +15,7 @@ impl BackendKind {
         match self {
             Self::Fnm => "fnm",
             Self::Nvm => "nvm",
+            Self::Pnpm => "pnpm",
         }
     }
 
@@ -21,6 +23,7 @@ impl BackendKind {
         match name {
             "fnm" => Some(Self::Fnm),
             "nvm" => Some(Self::Nvm),
+            "pnpm" => Some(Self::Pnpm),
             _ => None,
         }
     }
@@ -47,6 +50,10 @@ mod tests {
         assert_eq!(
             BackendKind::from_name(versi_nvm::NvmProvider.name()),
             Some(BackendKind::Nvm)
+        );
+        assert_eq!(
+            BackendKind::from_name(versi_pnpm::PnpmProvider.name()),
+            Some(BackendKind::Pnpm)
         );
     }
 }

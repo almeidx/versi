@@ -148,6 +148,7 @@ impl Versi {
         let mut providers: HashMap<BackendKind, Arc<dyn BackendProvider>> = HashMap::new();
         providers.insert(BackendKind::Fnm, fnm_provider.clone());
         providers.insert(BackendKind::Nvm, nvm_provider);
+        providers.insert(BackendKind::Pnpm, Arc::new(versi_pnpm::PnpmProvider));
 
         let preferred = settings.preferred_backend.unwrap_or(BackendKind::DEFAULT);
         let active_provider = providers.get(&preferred).cloned().unwrap_or(fnm_provider);
@@ -330,6 +331,7 @@ fn test_app() -> Versi {
     let mut providers: HashMap<BackendKind, Arc<dyn BackendProvider>> = HashMap::new();
     providers.insert(BackendKind::Fnm, fnm_provider.clone());
     providers.insert(BackendKind::Nvm, nvm_provider);
+    providers.insert(BackendKind::Pnpm, Arc::new(versi_pnpm::PnpmProvider));
 
     let detection = BackendDetection {
         path: Some(PathBuf::from("fnm")),

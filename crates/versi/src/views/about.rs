@@ -43,6 +43,7 @@ pub fn view(state: &MainState) -> Element<'_, Message> {
                 row![
                     external_link("fnm", "https://github.com/Schniz/fnm"),
                     external_link("nvm", "https://github.com/nvm-sh/nvm"),
+                    external_link("pnpm", "https://github.com/pnpm/pnpm"),
                 ]
                 .spacing(16),
             ]

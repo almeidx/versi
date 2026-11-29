@@ -5336,6 +5336,7 @@ dependencies = [
  "versi-core",
  "versi-fnm",
  "versi-nvm",
+ "versi-pnpm",
  "versi-shell",
  "zbus 6.5.0",
 ]
@@ -5399,6 +5400,23 @@ dependencies = [
  "tokio",
  "versi-backend",
  "versi-core",
+]
+
+[[package]]
+name = "versi-pnpm"
+version = "0.13.0"
+dependencies = [
+ "async-trait",
+ "dirs",
+ "log",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "versi-backend",
+ "versi-core",
+ "which",
 ]
 
 [[package]]

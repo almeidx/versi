@@ -35,10 +35,16 @@ pub trait BackendProvider: Send + Sync {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about a backend, not a state"
+)]
 pub struct ManagerCapabilities {
     pub supports_auto_switch: bool,
     pub supports_corepack: bool,
     pub supports_resolve_engines: bool,
+    /// The backend holds one Node.js version: installing another replaces it.
+    pub single_version: bool,
 }
 
 #[derive(Debug, Clone, Default)]

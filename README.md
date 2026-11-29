@@ -2,7 +2,7 @@
 
 Versi is a native desktop app for managing Node.js versions.
 
-It drives a version manager installed on your system (`fnm` or `nvm`); backend-specific behavior is isolated from the GUI and platform layers.
+It drives a version manager installed on your system (`fnm`, `nvm` or `pnpm`); backend-specific behavior is isolated from the GUI and platform layers.
 
 ![Versi screenshot](assets/screenshot.png)
 
@@ -14,7 +14,7 @@ It drives a version manager installed on your system (`fnm` or `nvm`); backend-s
 - Clean Up: remove everything but the newest version of each major, and/or end-of-life versions; the default version is always kept
 - Per-major actions: update, remove older versions, remove all
 - Search across all Node.js releases by version prefix, LTS codename, `lts` or `latest`
-- Backend selection and detection during onboarding (`fnm` and `nvm`)
+- Backend selection and detection during onboarding (`fnm`, `nvm` and `pnpm`)
 - Shell integration setup and verification
 - Light/dark theme with system preference integration
 - System tray with quick actions
@@ -78,7 +78,7 @@ Manual install:
   sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev
   ```
 
-You do not need `fnm` or `nvm` installed to build. At runtime, Versi will detect configured backends and guide setup via onboarding.
+You do not need `fnm`, `nvm` or `pnpm` installed to build. At runtime, Versi will detect configured backends and guide setup via onboarding.
 
 ### Build Steps
 
@@ -128,7 +128,7 @@ For contributor and agent-facing details, see [AGENTS.md](AGENTS.md).
 
 ## Runtime Requirements
 
-- At least one backend available (`fnm` or `nvm`) for version management
+- At least one backend available (`fnm`, `nvm`, or `pnpm` 11 or later) for version management. pnpm keeps a single global Node.js version, so installing another one replaces it.
 - Shell integration configured for full command-line behavior
 
 ## Contributing
@@ -146,4 +146,5 @@ GNU General Public License v3.0. See [LICENSE](LICENSE).
 
 - [fnm](https://github.com/Schniz/fnm)
 - [nvm](https://github.com/nvm-sh/nvm)
+- [pnpm](https://github.com/pnpm/pnpm)
 - [Iced](https://iced.rs/)

@@ -226,6 +226,7 @@ impl VersionManager for FnmBackend {
             supports_auto_switch: true,
             supports_corepack: true,
             supports_resolve_engines: true,
+            single_version: false,
         }
     }
 

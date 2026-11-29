@@ -6,6 +6,7 @@ members = [
     "crates/versi-core",
     "crates/versi-fnm",
     "crates/versi-nvm",
+    "crates/versi-pnpm",
     "crates/versi-shell",
 ]
 

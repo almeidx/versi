@@ -1,7 +1,7 @@
 //! Backend abstraction layer for Versi.
 //!
 //! This crate defines the interfaces and shared data models that concrete
-//! backend implementations (fnm and nvm) must implement.
+//! backend implementations (fnm, nvm, and pnpm) must implement.
 //!
 //! Public API groups:
 //! - `BackendProvider`: detection, install, update checks, and manager creation.

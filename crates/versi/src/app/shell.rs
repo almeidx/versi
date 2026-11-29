@@ -200,12 +200,18 @@ impl Versi {
         )
     }
 
+    /// The saved options, limited to the flags the active backend has: a flag
+    /// it does not know must never be written next to its marker.
     fn shell_init_options(&self) -> ShellInitOptions {
         let options = self.settings.shell_options_for(self.active_backend_kind());
+        let capabilities = self
+            .active_provider()
+            .create_manager(&BackendDetection::default())
+            .capabilities();
         ShellInitOptions {
-            use_on_cd: options.use_on_cd,
-            resolve_engines: options.resolve_engines,
-            corepack_enabled: options.corepack_enabled,
+            use_on_cd: options.use_on_cd && capabilities.supports_auto_switch,
+            resolve_engines: options.resolve_engines && capabilities.supports_resolve_engines,
+            corepack_enabled: options.corepack_enabled && capabilities.supports_corepack,
         }
     }
 
