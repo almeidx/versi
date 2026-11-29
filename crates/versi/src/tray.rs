@@ -8,17 +8,12 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use versi_backend::{InstalledVersion, NodeVersion};
 
-use crate::settings::TrayBehavior;
-
 thread_local! {
     static TRAY_ICON: RefCell<Option<TrayIcon>> = const { RefCell::new(None) };
 }
 
 #[derive(Debug, Error)]
 pub enum TrayError {
-    #[cfg(target_os = "linux")]
-    #[error("no tray host detected (StatusNotifierWatcher not registered on D-Bus)")]
-    NoTrayHost,
     #[error("failed to decode tray icon asset: {0}")]
     IconDecode(#[from] image::ImageError),
     #[error("failed to build tray icon: {0}")]
@@ -39,16 +34,9 @@ pub enum TrayMessage {
     SetDefault(NodeVersion),
 }
 
-pub fn init_tray(behavior: TrayBehavior) -> Result<(), TrayError> {
-    if behavior == TrayBehavior::Disabled {
-        return Ok(());
-    }
-
-    #[cfg(target_os = "linux")]
-    if !has_tray_host() {
-        return Err(TrayError::NoTrayHost);
-    }
-
+/// Creates the tray icon. On Linux, check `platform::has_tray_host` first: without a host the
+/// icon is created and never shown.
+pub fn init_tray() -> Result<(), TrayError> {
     let rgba = image::load_from_memory(include_bytes!("../../../assets/logo.png"))?.to_rgba8();
     let (width, height) = rgba.dimensions();
     let icon = Icon::from_rgba(rgba.into_raw(), width, height)?;
@@ -63,22 +51,6 @@ pub fn init_tray(behavior: TrayBehavior) -> Result<(), TrayError> {
 
     TRAY_ICON.set(Some(tray_icon));
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn has_tray_host() -> bool {
-    std::process::Command::new("dbus-send")
-        .args([
-            "--session",
-            "--print-reply",
-            "--reply-timeout=3000",
-            "--dest=org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus.NameHasOwner",
-            "string:org.kde.StatusNotifierWatcher",
-        ])
-        .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("true"))
 }
 
 pub fn destroy_tray() {

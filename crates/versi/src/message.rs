@@ -10,7 +10,11 @@ use crate::tray::TrayMessage;
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    InitTray,
+    /// Whether there is a tray host to show the icon; `startup` when the app is starting.
+    TrayHostChecked {
+        available: bool,
+        startup: bool,
+    },
     Initialized(Box<InitResult>),
 
     // Installed versions
@@ -147,7 +151,7 @@ impl Message {
     /// that deal with the menu themselves. Every new message has to be put on one side.
     pub fn closes_context_menu(&self) -> bool {
         match self {
-            Self::InitTray
+            Self::TrayHostChecked { .. }
             | Self::Initialized(_)
             | Self::EnvironmentLoaded { .. }
             | Self::CursorMoved(_)

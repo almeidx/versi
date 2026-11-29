@@ -8,6 +8,12 @@ pub(crate) fn window_settings() -> iced::window::settings::PlatformSpecific {
     iced::window::settings::PlatformSpecific::default()
 }
 
+/// The menu bar always takes status items.
+#[allow(clippy::unused_async)]
+pub(crate) async fn has_tray_host() -> bool {
+    true
+}
+
 pub(crate) const TRAY_TICK: Duration = Duration::from_secs(1);
 
 pub(crate) fn pump_tray_events() {}

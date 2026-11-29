@@ -96,7 +96,7 @@ impl Versi {
 
         let init_task = app.build_init_task();
         let theme_task = iced::system::theme().map(Message::SystemThemeChanged);
-        let tray_task = Task::done(Message::InitTray);
+        let tray_task = app.start_tray(true);
 
         (
             app,

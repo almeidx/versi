@@ -57,7 +57,7 @@ impl Versi {
         self.check_for_app_update()
     }
 
-    pub(super) fn handle_tray_behavior_changed(&mut self, behavior: TrayBehavior) {
+    pub(super) fn handle_tray_behavior_changed(&mut self, behavior: TrayBehavior) -> Task<Message> {
         let old_behavior = self.settings.tray_behavior;
         self.settings.tray_behavior = behavior;
 
@@ -70,11 +70,9 @@ impl Versi {
         if behavior == TrayBehavior::Disabled {
             tray::destroy_tray();
         } else if old_behavior == TrayBehavior::Disabled {
-            match tray::init_tray(behavior) {
-                Ok(()) => self.refresh_tray(),
-                Err(e) => log::error!("Failed to initialize tray: {e}"),
-            }
+            return self.start_tray(false);
         }
+        Task::none()
     }
 
     /// The setting follows what the system accepted; a refusal is reported.

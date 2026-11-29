@@ -19,6 +19,37 @@ pub(crate) fn window_settings() -> iced::window::settings::PlatformSpecific {
     }
 }
 
+/// Whether something on the session bus shows tray icons. Without it close-to-tray and
+/// start-minimized would hide the window with no way to bring it back.
+pub(crate) async fn has_tray_host() -> bool {
+    const TIMEOUT: Duration = Duration::from_secs(3);
+
+    let probe = async {
+        let reply = zbus::Connection::session()
+            .await?
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "NameHasOwner",
+                &"org.kde.StatusNotifierWatcher",
+            )
+            .await?;
+        reply.body().deserialize::<bool>()
+    };
+    match tokio::time::timeout(TIMEOUT, probe).await {
+        Ok(Ok(has_owner)) => has_owner,
+        Ok(Err(error)) => {
+            log::warn!("Failed to look for a tray host: {error}");
+            false
+        }
+        Err(_) => {
+            log::warn!("Timed out looking for a tray host");
+            false
+        }
+    }
+}
+
 /// How often to call `pump_tray_events` while the tray icon exists.
 pub(crate) const TRAY_TICK: Duration = Duration::from_millis(100);
 

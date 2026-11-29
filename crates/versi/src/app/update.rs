@@ -26,7 +26,9 @@ impl Versi {
         }
 
         match message {
-            Message::InitTray => self.handle_init_tray(),
+            Message::TrayHostChecked { available, startup } => {
+                self.handle_tray_host_checked(available, startup)
+            }
             Message::Initialized(result) => self.handle_initialized(*result),
 
             Message::EnvironmentLoaded {
@@ -190,10 +192,7 @@ impl Versi {
                 self.handle_app_update_behavior_changed(behavior)
             }
             Message::PreferredBackendChanged(kind) => self.handle_preferred_backend_changed(kind),
-            Message::TrayBehaviorChanged(behavior) => {
-                self.handle_tray_behavior_changed(behavior);
-                Task::none()
-            }
+            Message::TrayBehaviorChanged(behavior) => self.handle_tray_behavior_changed(behavior),
             Message::StartMinimizedToggled(value) => {
                 self.settings.start_minimized = value;
                 self.save_settings();

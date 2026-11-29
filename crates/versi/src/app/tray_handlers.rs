@@ -1,23 +1,52 @@
 use iced::Task;
 
 use crate::message::Message;
+use crate::settings::TrayBehavior;
 use crate::state::{AppState, Page};
 use crate::tray::{self, TrayMessage};
 
-use super::Versi;
+use super::{Versi, platform};
 
 impl Versi {
+    /// Look for a tray host, off the UI thread, and create the icon when the answer arrives.
+    /// `startup` is whether this is the app starting, as opposed to the tray being turned on.
+    pub(super) fn start_tray(&self, startup: bool) -> Task<Message> {
+        if self.settings.tray_behavior == TrayBehavior::Disabled {
+            return Task::none();
+        }
+        Task::perform(platform::has_tray_host(), move |available| {
+            Message::TrayHostChecked { available, startup }
+        })
+    }
+
     /// Create the tray icon. Only now is it known whether there is a tray to start minimized
     /// to.
-    pub(super) fn handle_init_tray(&mut self) -> Task<Message> {
-        match tray::init_tray(self.settings.tray_behavior) {
+    pub(super) fn handle_tray_host_checked(
+        &mut self,
+        available: bool,
+        startup: bool,
+    ) -> Task<Message> {
+        if self.settings.tray_behavior == TrayBehavior::Disabled {
+            return Task::none();
+        }
+        let created = if available {
+            tray::init_tray().map_err(|error| error.to_string())
+        } else {
+            Err("no system tray was found".to_string())
+        };
+        match created {
             Ok(()) => {
                 self.refresh_tray();
-                if self.settings.start_minimized && tray::is_tray_active() {
+                if startup && self.settings.start_minimized {
                     return self.hide_window();
                 }
             }
-            Err(e) => log::warn!("Failed to initialize tray icon: {e}"),
+            Err(reason) => {
+                log::warn!("Tray icon not shown: {reason}");
+                if !startup && let AppState::Main(state) = &mut self.state {
+                    state.report_error(format!("Could not show the tray icon: {reason}."));
+                }
+            }
         }
         Task::none()
     }
