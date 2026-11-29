@@ -1,0 +1,356 @@
+//! What the quick actions would do, derived from the installed versions and remote release data.
+
+use std::collections::HashMap;
+
+use chrono::NaiveDate;
+use versi_backend::{InstalledVersion, NodeVersion};
+use versi_core::ReleaseSchedule;
+
+use crate::state::Operation;
+
+/// Where a release line is in its life cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Current,
+    Lts,
+    Maintenance,
+    EndOfLife,
+}
+
+impl Phase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Current => "Current",
+            Self::Lts => "LTS",
+            Self::Maintenance => "Maintenance",
+            Self::EndOfLife => "End-of-life",
+        }
+    }
+}
+
+/// `None` while the schedule is not loaded or does not know the line.
+pub fn phase(schedule: Option<&ReleaseSchedule>, major: u32) -> Option<Phase> {
+    let schedule = schedule?;
+    if !schedule.is_active(major) {
+        return Some(Phase::EndOfLife);
+    }
+    let line = schedule.versions.get(&major)?;
+    let today = chrono::Utc::now().date_naive();
+    let reached = |date: Option<&String>| {
+        date.and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
+            .is_some_and(|date| date <= today)
+    };
+    Some(if reached(line.maintenance.as_ref()) {
+        Phase::Maintenance
+    } else if reached(line.lts.as_ref()) {
+        Phase::Lts
+    } else {
+        Phase::Current
+    })
+}
+
+/// The newest installed version of a major and the newer release that replaces it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Update {
+    pub from: NodeVersion,
+    pub to: NodeVersion,
+}
+
+/// One entry per installed major that has a newer release, newest major first.
+pub fn updates(
+    installed: &[InstalledVersion],
+    latest_by_major: &HashMap<u32, NodeVersion>,
+) -> Vec<Update> {
+    let mut updates: Vec<Update> = newest_per_major(installed)
+        .into_iter()
+        .filter_map(|from| {
+            let to = *latest_by_major.get(&from.major)?;
+            (to > from).then_some(Update { from, to })
+        })
+        .collect();
+    updates.sort_by_key(|update| std::cmp::Reverse(update.to));
+    updates
+}
+
+/// Installs every update, moves the default along when it was the version being replaced, and
+/// optionally uninstalls everything older than the new version in the updated majors.
+pub fn update_steps(
+    installed: &[InstalledVersion],
+    updates: &[Update],
+    remove_old: bool,
+) -> Vec<Operation> {
+    let mut steps: Vec<Operation> = updates
+        .iter()
+        .map(|update| Operation::Install { version: update.to })
+        .collect();
+
+    let moved_default = updates.iter().find(|update| {
+        installed
+            .iter()
+            .any(|version| version.is_default && version.version == update.from)
+    });
+    if let Some(update) = moved_default {
+        steps.push(Operation::SetDefault { version: update.to });
+    }
+
+    if remove_old {
+        let keeps_default = |version: &InstalledVersion| {
+            version.is_default && moved_default.is_none_or(|update| update.from != version.version)
+        };
+        steps.extend(
+            installed
+                .iter()
+                .filter(|version| {
+                    updates
+                        .iter()
+                        .any(|update| update.to.major == version.version.major)
+                        && !keeps_default(version)
+                })
+                .map(|version| Operation::Uninstall {
+                    version: version.version,
+                }),
+        );
+    }
+
+    steps
+}
+
+/// Installed versions "Clean Up" would remove, newest first. The default version always stays.
+pub fn cleanup(
+    installed: &[InstalledVersion],
+    schedule: Option<&ReleaseSchedule>,
+    older: bool,
+    end_of_life: bool,
+) -> Vec<NodeVersion> {
+    let newest = newest_per_major(installed);
+    let mut versions: Vec<NodeVersion> = installed
+        .iter()
+        .filter(|version| !version.is_default)
+        .map(|version| version.version)
+        .filter(|version| {
+            (older && !newest.contains(version))
+                || (end_of_life && phase(schedule, version.major) == Some(Phase::EndOfLife))
+        })
+        .collect();
+    versions.sort_by_key(|version| std::cmp::Reverse(*version));
+    versions
+}
+
+/// Installed versions of `major` other than its newest one, newest first.
+pub fn older_in_major(installed: &[InstalledVersion], major: u32) -> Vec<NodeVersion> {
+    let mut versions: Vec<NodeVersion> = installed
+        .iter()
+        .map(|version| version.version)
+        .filter(|version| version.major == major)
+        .collect();
+    versions.sort_by_key(|version| std::cmp::Reverse(*version));
+    versions.into_iter().skip(1).collect()
+}
+
+/// Supported release lines with nothing installed, newest first, as the version to install.
+pub fn installable_lines(
+    installed: &[InstalledVersion],
+    latest_by_major: &HashMap<u32, NodeVersion>,
+    schedule: Option<&ReleaseSchedule>,
+) -> Vec<NodeVersion> {
+    /// Without a schedule there is no telling which lines are supported; offer the newest few.
+    const LINES_WITHOUT_SCHEDULE: usize = 3;
+
+    let mut lines: Vec<NodeVersion> = latest_by_major
+        .values()
+        .copied()
+        .filter(|latest| {
+            !installed
+                .iter()
+                .any(|version| version.version.major == latest.major)
+        })
+        .collect();
+    lines.sort_by_key(|version| std::cmp::Reverse(*version));
+
+    if schedule.is_some() {
+        lines.retain(|latest| phase(schedule, latest.major) != Some(Phase::EndOfLife));
+    } else {
+        lines.truncate(LINES_WITHOUT_SCHEDULE);
+    }
+    lines
+}
+
+fn newest_per_major(installed: &[InstalledVersion]) -> Vec<NodeVersion> {
+    let mut newest: HashMap<u32, NodeVersion> = HashMap::new();
+    for version in installed {
+        newest
+            .entry(version.version.major)
+            .and_modify(|current| *current = (*current).max(version.version))
+            .or_insert(version.version);
+    }
+    newest.into_values().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_fixtures::installed;
+
+    fn version(text: &str) -> NodeVersion {
+        text.parse().expect("test version should parse")
+    }
+
+    fn latest(versions: &[&str]) -> HashMap<u32, NodeVersion> {
+        versions
+            .iter()
+            .map(|text| version(text))
+            .map(|version| (version.major, version))
+            .collect()
+    }
+
+    fn schedule(lines: &[(u32, &str)]) -> ReleaseSchedule {
+        ReleaseSchedule {
+            versions: lines
+                .iter()
+                .map(|&(major, end)| {
+                    (
+                        major,
+                        versi_core::VersionSchedule {
+                            start: "2000-01-01".to_string(),
+                            lts: None,
+                            maintenance: None,
+                            end: end.to_string(),
+                            codename: None,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn updates_compare_newest_installed_of_each_major_with_latest_release() {
+        let installed = [
+            installed("v22.3.0", false),
+            installed("v22.1.0", false),
+            installed("v20.11.1", false),
+            installed("v18.19.0", false),
+        ];
+
+        let updates = updates(&installed, &latest(&["v22.8.0", "v20.11.1", "v18.20.0"]));
+
+        assert_eq!(
+            updates,
+            vec![
+                Update {
+                    from: version("v22.3.0"),
+                    to: version("v22.8.0")
+                },
+                Update {
+                    from: version("v18.19.0"),
+                    to: version("v18.20.0")
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn update_steps_move_default_only_when_it_is_the_replaced_version() {
+        let updates = [Update {
+            from: version("v22.3.0"),
+            to: version("v22.8.0"),
+        }];
+
+        let following = update_steps(
+            &[installed("v22.3.0", true), installed("v22.1.0", false)],
+            &updates,
+            false,
+        );
+        assert_eq!(
+            following,
+            vec![
+                Operation::Install {
+                    version: version("v22.8.0")
+                },
+                Operation::SetDefault {
+                    version: version("v22.8.0")
+                },
+            ]
+        );
+
+        let pinned = update_steps(
+            &[installed("v22.3.0", false), installed("v22.1.0", true)],
+            &updates,
+            false,
+        );
+        assert_eq!(
+            pinned,
+            vec![Operation::Install {
+                version: version("v22.8.0")
+            }]
+        );
+    }
+
+    #[test]
+    fn update_steps_remove_old_versions_of_updated_majors_but_keep_a_pinned_default() {
+        let installed = [
+            installed("v22.3.0", false),
+            installed("v22.1.0", true),
+            installed("v20.11.1", false),
+        ];
+        let updates = [Update {
+            from: version("v22.3.0"),
+            to: version("v22.8.0"),
+        }];
+
+        let steps = update_steps(&installed, &updates, true);
+
+        assert_eq!(
+            steps,
+            vec![
+                Operation::Install {
+                    version: version("v22.8.0")
+                },
+                Operation::Uninstall {
+                    version: version("v22.3.0")
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn cleanup_selects_older_and_end_of_life_versions_but_never_the_default() {
+        let installed = [
+            installed("v22.3.0", false),
+            installed("v22.1.0", false),
+            installed("v22.0.0", true),
+            installed("v16.20.0", false),
+        ];
+        let schedule = schedule(&[(22, "2999-01-01"), (16, "2023-09-11")]);
+
+        assert_eq!(
+            cleanup(&installed, Some(&schedule), true, false),
+            vec![version("v22.1.0")]
+        );
+        assert_eq!(
+            cleanup(&installed, Some(&schedule), false, true),
+            vec![version("v16.20.0")]
+        );
+        assert_eq!(
+            cleanup(&installed, Some(&schedule), true, true),
+            vec![version("v22.1.0"), version("v16.20.0")]
+        );
+    }
+
+    #[test]
+    fn installable_lines_are_supported_majors_with_nothing_installed() {
+        let installed = [installed("v22.3.0", false)];
+        let latest = latest(&["v24.1.0", "v22.8.0", "v20.19.0", "v16.20.2"]);
+        let schedule = schedule(&[
+            (24, "2999-01-01"),
+            (22, "2999-01-01"),
+            (20, "2999-01-01"),
+            (16, "2023-09-11"),
+        ]);
+
+        assert_eq!(
+            installable_lines(&installed, &latest, Some(&schedule)),
+            vec![version("v24.1.0"), version("v20.19.0")]
+        );
+    }
+}

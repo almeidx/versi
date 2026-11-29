@@ -1,25 +1,22 @@
+use versi_backend::NodeVersion;
+
 #[derive(Debug, Clone)]
 pub enum Modal {
-    ConfirmBulkUpdateMajors {
-        versions: Vec<(String, String)>,
+    /// Confirms "Update All"; what it does is derived from current state.
+    UpdateAll {
+        remove_old: bool,
     },
-    ConfirmBulkUninstallEOL {
-        versions: Vec<String>,
+    /// Chooses what "Clean Up" removes; the list is derived from current state.
+    CleanUp {
+        older: bool,
+        end_of_life: bool,
     },
-    ConfirmBulkUninstallMajor {
-        major: u32,
-        versions: Vec<String>,
+    /// Confirms uninstalling exactly `versions`.
+    ConfirmRemove {
+        title: String,
+        note: Option<&'static str>,
+        versions: Vec<NodeVersion>,
     },
-    ConfirmBulkUninstallMajorExceptLatest {
-        major: u32,
-        versions: Vec<String>,
-        keeping: String,
-    },
-    ConfirmUninstallDefault {
-        version: versi_backend::NodeVersion,
-    },
+    VersionDetail(NodeVersion),
     KeyboardShortcuts,
-    VersionDetail {
-        version: String,
-    },
 }

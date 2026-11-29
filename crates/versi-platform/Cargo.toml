@@ -9,7 +9,5 @@ workspace = true
 
 [dependencies]
 tokio.workspace = true
-serde.workspace = true
 dirs.workspace = true
 thiserror.workspace = true
-log.workspace = true

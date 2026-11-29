@@ -1,6 +1,10 @@
+//! The on-disk copy of the remote version data, shown until a fetch completes.
+
 use std::collections::HashMap;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::{Arc, LazyLock, mpsc};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -8,332 +12,235 @@ use versi_backend::RemoteVersion;
 use versi_core::{ReleaseSchedule, SecurityAdvisory, VersionMeta};
 use versi_platform::AppPaths;
 
-use crate::fs_utils::{quarantine_invalid_file, replace_file};
+use crate::fs_utils::quarantine_invalid_file;
 
-#[derive(Serialize, Deserialize)]
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
+
+#[derive(Debug, thiserror::Error)]
+pub enum CacheError {
+    #[error("failed to resolve app paths: {0}")]
+    Paths(#[from] versi_platform::AppPathsError),
+    #[error("cache file I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("invalid cache file: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Deserialize)]
 pub struct DiskCache {
     pub remote_versions: Vec<RemoteVersion>,
     pub release_schedule: Option<ReleaseSchedule>,
-    #[serde(default)]
     pub version_metadata: Option<HashMap<String, VersionMeta>>,
-    #[serde(default)]
     pub security_advisories: Option<HashMap<String, SecurityAdvisory>>,
     pub cached_at: DateTime<Utc>,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum DiskCacheLoadError {
-    #[error("failed to resolve app paths: {0}")]
-    Paths(#[source] versi_platform::AppPathsError),
-    #[error("failed to read cache file at {path}: {source}")]
-    Read {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("failed to parse cache file at {path}: {source}")]
-    Parse {
-        path: PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
-}
-
-#[derive(Serialize)]
-struct DiskCacheSnapshot<'a> {
-    remote_versions: &'a [RemoteVersion],
-    release_schedule: Option<&'a ReleaseSchedule>,
-    version_metadata: Option<&'a HashMap<String, VersionMeta>>,
-    security_advisories: Option<&'a HashMap<String, SecurityAdvisory>>,
-    cached_at: DateTime<Utc>,
-}
-
 impl DiskCache {
-    fn load_from_path(path: &Path) -> Result<Option<Self>, DiskCacheLoadError> {
-        if !path.exists() {
-            return Ok(None);
+    /// Load the cache, or `None` when nothing was cached yet. A file that
+    /// does not parse is moved aside so the next save starts clean.
+    pub fn load() -> Result<Option<Self>, CacheError> {
+        Self::load_from(&AppPaths::new()?.version_cache_file())
+    }
+
+    fn load_from(path: &Path) -> Result<Option<Self>, CacheError> {
+        let data = match std::fs::read(path) {
+            Ok(data) => data,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let cache = serde_json::from_slice(&data).inspect_err(|_| quarantine_invalid_file(path))?;
+        Ok(Some(cache))
+    }
+}
+
+/// The cached data as the app holds it in memory, shared rather than copied.
+pub struct CacheSnapshot {
+    pub remote_versions: Arc<Vec<RemoteVersion>>,
+    pub release_schedule: Option<ReleaseSchedule>,
+    pub version_metadata: Option<Arc<HashMap<String, VersionMeta>>>,
+    pub security_advisories: Option<Arc<HashMap<String, SecurityAdvisory>>>,
+}
+
+impl CacheSnapshot {
+    /// Write the snapshot from a background thread. Snapshots queued shortly
+    /// after one another collapse into the newest.
+    pub fn save_in_background(self) {
+        static QUEUE: LazyLock<mpsc::Sender<CacheSnapshot>> = LazyLock::new(|| {
+            let (sender, receiver) = mpsc::channel::<CacheSnapshot>();
+            std::thread::spawn(move || {
+                while let Ok(mut snapshot) = receiver.recv() {
+                    while let Ok(newer) = receiver.recv_timeout(SAVE_DEBOUNCE) {
+                        snapshot = newer;
+                    }
+                    if let Err(error) = snapshot.save() {
+                        log::warn!("Failed to save version cache: {error}");
+                    }
+                }
+            });
+            sender
+        });
+
+        // Unit tests drive the fetch handlers and must not overwrite the user's cache.
+        if !cfg!(test) {
+            let _ = QUEUE.send(self);
+        }
+    }
+
+    fn save(&self) -> Result<(), CacheError> {
+        let paths = AppPaths::new()?;
+        paths.ensure_dirs()?;
+        self.save_to(&paths.version_cache_file())
+    }
+
+    fn save_to(&self, path: &Path) -> Result<(), CacheError> {
+        #[derive(Serialize)]
+        struct OnDisk<'a> {
+            remote_versions: &'a [RemoteVersion],
+            release_schedule: Option<&'a ReleaseSchedule>,
+            version_metadata: Option<&'a HashMap<String, VersionMeta>>,
+            security_advisories: Option<&'a HashMap<String, SecurityAdvisory>>,
+            cached_at: DateTime<Utc>,
         }
 
-        let data = std::fs::read_to_string(path).map_err(|source| DiskCacheLoadError::Read {
-            path: path.to_path_buf(),
-            source,
+        let data = serde_json::to_vec(&OnDisk {
+            remote_versions: &self.remote_versions,
+            release_schedule: self.release_schedule.as_ref(),
+            version_metadata: self.version_metadata.as_deref(),
+            security_advisories: self.security_advisories.as_deref(),
+            cached_at: Utc::now(),
         })?;
-        serde_json::from_str(&data)
-            .map(Some)
-            .map_err(|source| DiskCacheLoadError::Parse {
-                path: path.to_path_buf(),
-                source,
+
+        // Write beside the cache and rename over it, so a crash never leaves
+        // a partial file. The handle is closed before the rename for Windows.
+        let tmp_path = path.with_extension(format!("{}.tmp", std::process::id()));
+        let written = std::fs::File::create(&tmp_path)
+            .and_then(|mut file| {
+                file.write_all(&data)?;
+                file.sync_all()
             })
-    }
-
-    pub fn load() -> Result<Option<Self>, DiskCacheLoadError> {
-        let paths = AppPaths::new().map_err(DiskCacheLoadError::Paths)?;
-        let path = paths.version_cache_file();
-
-        match Self::load_from_path(&path) {
-            Ok(cache) => Ok(cache),
-            Err(error @ DiskCacheLoadError::Parse { .. }) => {
-                quarantine_invalid_file(&path, "versions.json");
-                Err(error)
-            }
-            Err(error) => Err(error),
+            .and_then(|()| std::fs::rename(&tmp_path, path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
         }
+        Ok(written?)
     }
-}
-
-pub fn save_snapshot(
-    remote_versions: &[RemoteVersion],
-    release_schedule: Option<&ReleaseSchedule>,
-    version_metadata: Option<&HashMap<String, VersionMeta>>,
-    security_advisories: Option<&HashMap<String, SecurityAdvisory>>,
-    cached_at: DateTime<Utc>,
-) {
-    let paths = match AppPaths::new() {
-        Ok(p) => p,
-        Err(e) => {
-            log::warn!("Cache save: failed to resolve paths: {e}");
-            return;
-        }
-    };
-    if let Err(e) = paths.ensure_dirs() {
-        log::warn!("Cache save: failed to create dirs: {e}");
-        return;
-    }
-
-    save_snapshot_to_path(
-        &paths.version_cache_file(),
-        remote_versions,
-        release_schedule,
-        version_metadata,
-        security_advisories,
-        cached_at,
-    );
-}
-
-fn save_snapshot_to_path(
-    path: &Path,
-    remote_versions: &[RemoteVersion],
-    release_schedule: Option<&ReleaseSchedule>,
-    version_metadata: Option<&HashMap<String, VersionMeta>>,
-    security_advisories: Option<&HashMap<String, SecurityAdvisory>>,
-    cached_at: DateTime<Utc>,
-) {
-    let payload = DiskCacheSnapshot {
-        remote_versions,
-        release_schedule,
-        version_metadata,
-        security_advisories,
-        cached_at,
-    };
-    let data = match serde_json::to_vec(&payload) {
-        Ok(d) => d,
-        Err(e) => {
-            log::warn!("Cache save: serialization failed: {e}");
-            return;
-        }
-    };
-    if let Err(e) = write_atomic(path, &data) {
-        log::warn!("Cache save: failed to write {}: {e}", path.display());
-    }
-}
-
-fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let parent = path.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "cache path has no parent")
-    })?;
-
-    let file_name = path
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .unwrap_or("cache");
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
-    let pid = std::process::id();
-
-    let mut tmp_path = None;
-    for attempt in 0..16_u8 {
-        let candidate = parent.join(format!(".{file_name}.{pid}.{timestamp}.{attempt}.tmp"));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(mut file) => {
-                file.write_all(data)?;
-                file.sync_all()?;
-                tmp_path = Some(candidate);
-                break;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    }
-
-    let Some(tmp_path) = tmp_path else {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "failed to create unique cache temp file",
-        ));
-    };
-
-    if let Err(error) = replace_file(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(error);
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::Arc;
 
-    use chrono::Utc;
-    use versi_backend::{NodeVersion, RemoteVersion};
     use versi_core::{SecurityAdvisory, VersionMeta};
 
-    use super::DiskCache;
+    use super::{CacheError, CacheSnapshot, DiskCache};
+    use crate::test_fixtures::{remote, schedule_with_eol_major};
 
-    fn sample_cache() -> DiskCache {
-        DiskCache {
-            remote_versions: vec![RemoteVersion {
-                version: NodeVersion::new(22, 10, 0),
-                lts_codename: Some("LTS".to_string()),
-                is_latest: true,
-            }],
-            release_schedule: None,
-            version_metadata: Some(HashMap::from([(
+    fn file_names(dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .expect("read temp dir")
+            .map(|entry| entry.expect("dir entry").file_name().into_string().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn saved_snapshot_replaces_the_previous_file_and_loads_back() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("versions.json");
+        std::fs::write(&path, "previous contents").expect("write previous cache");
+
+        CacheSnapshot {
+            remote_versions: Arc::new(vec![remote("v22.10.0", Some("Jod"))]),
+            release_schedule: Some(schedule_with_eol_major(16)),
+            version_metadata: Some(Arc::new(HashMap::from([(
                 "v22.10.0".to_string(),
                 VersionMeta {
                     date: "2025-11-01".to_string(),
                     security: false,
                     npm: Some("10.9.0".to_string()),
-                    v8: Some("12.0".to_string()),
-                    openssl: Some("3.0.0".to_string()),
+                    v8: None,
+                    openssl: None,
                 },
-            )])),
-            security_advisories: Some(HashMap::from([(
+            )]))),
+            security_advisories: Some(Arc::new(HashMap::from([(
                 "163".to_string(),
                 SecurityAdvisory {
                     cve: vec!["CVE-2026-21637".to_string()],
-                    vulnerable: "20.x || 22.x".to_string(),
-                    patched: "^20.20.0 || ^22.22.0".to_string(),
+                    vulnerable: "22.x".to_string(),
+                    patched: "^22.22.0".to_string(),
                     severity: "medium".to_string(),
-                    reference:
-                        "https://nodejs.org/en/blog/vulnerability/december-2025-security-releases"
-                            .to_string(),
-                    description: "TLS callback issue".to_string(),
-                    overview: "overview".to_string(),
+                    reference: String::new(),
+                    description: String::new(),
+                    overview: String::new(),
                     affected_environments: vec!["all".to_string()],
                 },
-            )])),
-            cached_at: Utc::now(),
+            )]))),
         }
-    }
+        .save_to(&path)
+        .expect("save cache");
 
-    #[test]
-    fn save_to_path_and_load_from_path_round_trip() {
-        let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
-        let path = temp_dir.path().join("versions.json");
-        let cache = sample_cache();
-
-        super::save_snapshot_to_path(
-            &path,
-            &cache.remote_versions,
-            cache.release_schedule.as_ref(),
-            cache.version_metadata.as_ref(),
-            cache.security_advisories.as_ref(),
-            cache.cached_at,
-        );
-        let loaded = DiskCache::load_from_path(&path)
+        let loaded = DiskCache::load_from(&path)
             .expect("cache should parse")
-            .expect("cache should load");
-
+            .expect("cache should exist");
         assert_eq!(loaded.remote_versions.len(), 1);
+        assert_eq!(loaded.remote_versions[0].version.to_string(), "v22.10.0");
         assert_eq!(
-            loaded.remote_versions[0].version,
-            NodeVersion::new(22, 10, 0)
+            loaded.remote_versions[0].lts_codename.as_deref(),
+            Some("Jod")
         );
-        let metadata = loaded
-            .version_metadata
-            .expect("version metadata should be preserved");
+        assert!(loaded.release_schedule.is_some_and(|s| !s.is_active(16)));
         assert_eq!(
-            metadata.get("v22.10.0").and_then(|v| v.npm.as_deref()),
+            loaded.version_metadata.expect("metadata")["v22.10.0"]
+                .npm
+                .as_deref(),
             Some("10.9.0")
         );
-        assert!(
-            loaded
-                .security_advisories
-                .as_ref()
-                .is_some_and(|advisories| advisories.contains_key("163"))
+        assert_eq!(
+            loaded.security_advisories.expect("advisories")["163"].patched,
+            "^22.22.0"
         );
+        assert_eq!(file_names(dir.path()), ["versions.json"]);
     }
 
     #[test]
-    fn load_from_path_returns_parse_error_for_invalid_json() {
-        let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
-        let path = temp_dir.path().join("invalid.json");
-        std::fs::write(&path, "{not-valid-json").expect("invalid file should be written");
+    fn corrupt_cache_is_reported_and_moved_aside() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("versions.json");
+        std::fs::write(&path, "{not-valid-json").expect("write corrupt cache");
 
         assert!(matches!(
-            DiskCache::load_from_path(&path),
-            Err(super::DiskCacheLoadError::Parse { .. })
+            DiskCache::load_from(&path),
+            Err(CacheError::Json(_))
         ));
+
+        let names = file_names(dir.path());
+        assert_eq!(names.len(), 1);
+        assert!(names[0].starts_with("versions.json.corrupt-"), "{names:?}");
+        assert!(matches!(DiskCache::load_from(&path), Ok(None)));
     }
 
     #[test]
-    fn save_to_path_replaces_existing_file_atomically() {
-        let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
-        let path = temp_dir.path().join("versions.json");
-        std::fs::write(&path, "{not-valid-json").expect("invalid file should be written");
-
-        let cache = sample_cache();
-        super::save_snapshot_to_path(
-            &path,
-            &cache.remote_versions,
-            cache.release_schedule.as_ref(),
-            cache.version_metadata.as_ref(),
-            cache.security_advisories.as_ref(),
-            cache.cached_at,
-        );
-
-        let loaded = DiskCache::load_from_path(&path)
-            .expect("cache should parse after overwrite")
-            .expect("cache should load after overwrite");
-        assert_eq!(loaded.remote_versions.len(), 1);
-
-        let temp_files = std::fs::read_dir(temp_dir.path())
-            .expect("read temp dir entries")
-            .filter_map(Result::ok)
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .contains(".versions.json.")
-            })
-            .count();
-        assert_eq!(temp_files, 0);
-    }
-
-    #[test]
-    fn load_from_path_preserves_backward_compat_without_security_advisories_field() {
-        let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
-        let path = temp_dir.path().join("versions.json");
+    fn caches_with_missing_or_unknown_fields_still_load() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("versions.json");
         std::fs::write(
             &path,
             r#"{
-  "remote_versions": [],
-  "release_schedule": null,
-  "version_metadata": null,
-  "cached_at": "2026-02-20T12:00:00Z"
-}"#,
+                "remote_versions": [
+                    {"version": {"major": 20, "minor": 11, "patch": 0}, "lts_codename": "Iron", "is_latest": true}
+                ],
+                "release_schedule": null,
+                "cached_at": "2026-02-20T12:00:00Z",
+                "field_from_another_release": {"anything": 1}
+            }"#,
         )
-        .expect("legacy cache should be written");
+        .expect("write cache");
 
-        let loaded = DiskCache::load_from_path(&path)
-            .expect("legacy cache should parse")
-            .expect("legacy cache should load");
+        let loaded = DiskCache::load_from(&path)
+            .expect("cache should parse")
+            .expect("cache should exist");
+        assert_eq!(loaded.remote_versions[0].version.to_string(), "v20.11.0");
+        assert!(loaded.version_metadata.is_none());
         assert!(loaded.security_advisories.is_none());
     }
 }

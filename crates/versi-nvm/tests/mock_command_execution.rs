@@ -1,22 +1,17 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 
-use tempfile::tempdir;
+use tempfile::{TempDir, tempdir};
+use tokio::sync::mpsc;
 use versi_backend::{BackendError, VersionManager};
-use versi_nvm::{NvmBackend, NvmClient};
+use versi_nvm::NvmBackend;
 
-fn write_file(path: &Path, content: &str) {
-    fs::write(path, content).expect("write mock nvm script");
-}
-
-fn mock_nvm_sh(log_path: &Path) -> String {
-    let log_path = log_path.display();
-    format!(
-        r#"#!/usr/bin/env bash
-nvm() {{
-  local cmd="${{1:-}}"
+const MOCK_NVM_SH: &str = r#"#!/usr/bin/env bash
+nvm() {
+  local log_file="$NVM_DIR/nvm.log"
+  local cmd="${1:-}"
   shift || true
   case "$cmd" in
     list)
@@ -27,70 +22,52 @@ default -> 20 (-> v20.11.0)
 OUT
       ;;
     ls-remote)
-      if [[ "${{1:-}}" == "--lts" ]]; then
-        cat <<'OUT'
-        v20.11.1   (Latest LTS: Iron)
-        v18.20.4   (LTS: Hydrogen)
-OUT
-      else
-        cat <<'OUT'
+      cat <<'OUT'
         v22.1.0
         v20.11.1   (Latest LTS: Iron)
 OUT
-      fi
-      ;;
-    current)
-      echo "v20.11.0"
       ;;
     alias)
-      if [[ "${{1:-}}" == "default" && -n "${{2:-}}" ]]; then
-        echo "alias default $2" >> "{log_path}"
-        return 0
-      fi
-      if [[ "${{1:-}}" == "default" ]]; then
-        echo "default -> 20 (-> v20.11.0)"
+      if [[ "${1:-}" == "default" && -n "${2:-}" ]]; then
+        echo "alias default $2" >> "$log_file"
         return 0
       fi
       echo "unsupported alias invocation" >&2
       return 1
       ;;
     install)
-      if [[ "${{1:-}}" == "fail" ]]; then
+      if [[ "${1:-}" == "fail" ]]; then
         echo "install failed intentionally" >&2
         return 42
       fi
-      echo "install $1" >> "{log_path}"
+      echo "install $1" >> "$log_file"
       ;;
     uninstall)
-      echo "uninstall $1" >> "{log_path}"
-      ;;
-    use)
-      echo "use $1" >> "{log_path}"
-      ;;
-    --version)
-      echo "0.40.1"
+      echo "uninstall $1" >> "$log_file"
       ;;
     *)
       echo "unknown nvm command: $cmd" >&2
       return 127
       ;;
   esac
-}}
-"#
-    )
+}
+"#;
+
+/// A backend sourcing the mock `nvm.sh`, plus the log its commands append to.
+fn mock_backend() -> (TempDir, NvmBackend, PathBuf) {
+    let nvm_dir = tempdir().expect("create mock nvm dir");
+    fs::write(nvm_dir.path().join("nvm.sh"), MOCK_NVM_SH).expect("write mock nvm script");
+    let log_path = nvm_dir.path().join("nvm.log");
+    let backend = NvmBackend::Unix {
+        nvm_dir: nvm_dir.path().to_path_buf(),
+    };
+
+    (nvm_dir, backend, log_path)
 }
 
 #[tokio::test]
 async fn nvm_backend_executes_mock_commands_and_parses_output() {
-    let temp_dir = tempdir().expect("create temp dir");
-    let nvm_dir = temp_dir.path().join(".nvm");
-    fs::create_dir_all(&nvm_dir).expect("create mock nvm dir");
-    let nvm_sh_path = nvm_dir.join("nvm.sh");
-    let log_path = temp_dir.path().join("nvm.log");
-    write_file(&nvm_sh_path, &mock_nvm_sh(&log_path));
-
-    let client = NvmClient::unix(nvm_dir);
-    let backend = NvmBackend::new(client, Some("0.40.1".to_string()));
+    let (_nvm_dir, backend, log_path) = mock_backend();
 
     let installed = backend.list_installed().await.expect("list installed");
     assert_eq!(installed.len(), 2);
@@ -101,56 +78,32 @@ async fn nvm_backend_executes_mock_commands_and_parses_output() {
     assert_eq!(remote.len(), 2);
     assert_eq!(remote[0].version.to_string(), "v22.1.0");
 
-    let remote_lts = backend.list_remote_lts().await.expect("list remote lts");
-    assert_eq!(remote_lts.len(), 2);
-    assert!(
-        remote_lts
-            .iter()
-            .all(|version| version.lts_codename.is_some())
-    );
-
-    let current = backend.current_version().await.expect("current version");
-    assert_eq!(
-        current.expect("current version should exist").to_string(),
-        "v20.11.0"
-    );
-
-    let default_version = backend.default_version().await.expect("default version");
-    assert_eq!(
-        default_version
-            .expect("default version should exist")
-            .to_string(),
-        "v20.11.0"
-    );
-
-    backend.install("v20.11.1").await.expect("install");
+    let (progress_tx, _progress_rx) = mpsc::channel(8);
+    backend
+        .install("v20.11.1", progress_tx)
+        .await
+        .expect("install");
     backend.uninstall("v18.19.1").await.expect("uninstall");
     backend.set_default("v20.11.1").await.expect("set default");
-    backend.use_version("v20.11.1").await.expect("use version");
 
     let log = fs::read_to_string(log_path).expect("read command log");
-    assert!(log.contains("install v20.11.1"));
-    assert!(log.contains("uninstall v18.19.1"));
-    assert!(log.contains("alias default v20.11.1"));
-    assert!(log.contains("use v20.11.1"));
+    assert_eq!(
+        log,
+        "install v20.11.1\nuninstall v18.19.1\nalias default v20.11.1\n"
+    );
 }
 
 #[tokio::test]
 async fn nvm_backend_surfaces_command_failures() {
-    let temp_dir = tempdir().expect("create temp dir");
-    let nvm_dir = temp_dir.path().join(".nvm");
-    fs::create_dir_all(&nvm_dir).expect("create mock nvm dir");
-    let nvm_sh_path = nvm_dir.join("nvm.sh");
-    let log_path = temp_dir.path().join("nvm.log");
-    write_file(&nvm_sh_path, &mock_nvm_sh(&log_path));
+    let (_nvm_dir, backend, _log_path) = mock_backend();
 
-    let client = NvmClient::unix(nvm_dir);
-    let backend = NvmBackend::new(client, Some("0.40.1".to_string()));
-    let result = backend.install("fail").await;
+    let (progress_tx, _progress_rx) = mpsc::channel(8);
+    let result = backend.install("fail", progress_tx).await;
 
-    assert!(matches!(
+    assert_eq!(
         result,
-        Err(BackendError::CommandFailed { ref stderr })
-            if stderr.contains("install failed intentionally")
-    ));
+        Err(BackendError::CommandFailed {
+            stderr: "install failed intentionally".to_string()
+        })
+    );
 }

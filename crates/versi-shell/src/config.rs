@@ -1,33 +1,19 @@
-use crate::detect::ShellType;
 use std::fs;
+use std::io::{self, Write};
 use std::path::PathBuf;
-use thiserror::Error;
 use versi_backend::ShellInitOptions;
 
-#[derive(Error, Debug)]
-pub enum ConfigError {
-    #[error("Config file not found: {0}")]
-    FileNotFound(PathBuf),
-
-    #[error("IO error: {0}")]
-    IoError(#[from] std::io::Error),
-
-    #[error("Shell type does not support config files")]
-    UnsupportedShell,
-}
-
 pub struct ShellConfig {
-    pub shell_type: ShellType,
-    pub config_path: PathBuf,
-    pub content: String,
+    config_path: PathBuf,
+    content: String,
 }
 
 impl ShellConfig {
-    /// Load an existing shell config file or initialize an empty config model.
+    /// Load a shell config file; a missing file loads as empty.
     ///
     /// # Errors
     /// Returns an error if the config file exists but cannot be read.
-    pub fn load(shell_type: ShellType, config_path: PathBuf) -> Result<Self, ConfigError> {
+    pub fn load(config_path: PathBuf) -> io::Result<Self> {
         let content = if config_path.exists() {
             fs::read_to_string(&config_path)?
         } else {
@@ -35,400 +21,239 @@ impl ShellConfig {
         };
 
         Ok(Self {
-            shell_type,
             config_path,
             content,
         })
     }
 
-    #[must_use]
-    pub fn has_init(&self, marker: &str) -> bool {
+    pub(crate) fn has_init(&self, marker: &str) -> bool {
         self.content.contains(marker)
     }
 
-    #[must_use]
-    pub fn detect_options(&self, marker: &str) -> Option<ShellInitOptions> {
-        let mut found = false;
-        let mut use_on_cd = false;
-        let mut resolve_engines = false;
-        let mut corepack_enabled = false;
+    /// Read the init flags present on the lines containing `marker`.
+    pub(crate) fn detect_options(&self, marker: &str) -> ShellInitOptions {
+        let has_flag = |flag| {
+            self.content
+                .lines()
+                .any(|line| line.contains(marker) && find_flag(line, flag).is_some())
+        };
 
-        for line in self.content.lines().filter(|line| line.contains(marker)) {
-            found = true;
-            use_on_cd = use_on_cd || line.contains("--use-on-cd");
-            resolve_engines = resolve_engines || line.contains("--resolve-engines");
-            corepack_enabled = corepack_enabled || line.contains("--corepack-enabled");
-        }
-
-        if !found {
-            return None;
-        }
-
-        Some(ShellInitOptions {
-            use_on_cd,
-            resolve_engines,
-            corepack_enabled,
-        })
-    }
-
-    #[must_use]
-    pub fn add_init(&mut self, init_command: &str, label: &str) -> ShellConfigEdit {
-        let addition = format!("\n# {label}\n{init_command}\n");
-        let modified = format!("{}{}", self.content, addition);
-
-        ShellConfigEdit {
-            modified,
-            changes: vec![format!("Add initialization: {}", init_command)],
+        ShellInitOptions {
+            use_on_cd: has_flag("--use-on-cd"),
+            resolve_engines: has_flag("--resolve-engines"),
+            corepack_enabled: has_flag("--corepack-enabled"),
         }
     }
 
-    #[must_use]
-    pub fn update_flags(&mut self, marker: &str, options: &ShellInitOptions) -> ShellConfigEdit {
-        if !self.has_init(marker) {
-            return ShellConfigEdit {
-                modified: self.content.clone(),
-                changes: vec![],
-            };
-        }
-
-        let mut modified = self.content.clone();
-        let mut changes = Vec::new();
-
-        let flags = [
-            ("--use-on-cd", options.use_on_cd),
-            ("--resolve-engines", options.resolve_engines),
-            ("--corepack-enabled", options.corepack_enabled),
-        ];
-
-        for (flag, enabled) in flags {
-            let has_flag = modified.contains(flag);
-
-            if enabled && !has_flag {
-                modified = Self::add_flag_to_init(&modified, marker, flag);
-                changes.push(format!("Added {flag}"));
-            } else if !enabled && has_flag {
-                modified = Self::remove_flag_from_init(&modified, marker, flag);
-                changes.push(format!("Removed {flag}"));
-            }
-        }
-
-        ShellConfigEdit { modified, changes }
-    }
-
-    /// Persist an edit to disk and update in-memory content.
+    /// Make the config initialize the backend with `options`.
     ///
-    /// Uses atomic write (temp file + rename) to avoid data loss if the
-    /// process crashes mid-write.
+    /// A config that already contains `marker` gets its flags updated;
+    /// otherwise `init_command` is appended under a `# label` comment.
+    /// Returns `Ok(false)` and leaves the file alone when there is neither an
+    /// init line nor an `init_command` for this shell.
     ///
     /// # Errors
-    /// Returns an error if parent directories cannot be created or writing the
-    /// file fails.
-    pub fn apply_edit(&mut self, edit: &ShellConfigEdit) -> Result<(), ConfigError> {
-        let parent = self.config_path.parent().ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
+    /// Returns an error if the config file cannot be written.
+    pub fn configure(
+        &mut self,
+        marker: &str,
+        options: &ShellInitOptions,
+        label: &str,
+        init_command: Option<&str>,
+    ) -> io::Result<bool> {
+        if self.has_init(marker) {
+            self.update_flags(marker, options)?;
+        } else if let Some(init_command) = init_command {
+            self.write(format!("{}\n# {label}\n{init_command}\n", self.content))?;
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// Make the flags on the lines containing `marker` match `options`,
+    /// writing the file only if a line changed.
+    ///
+    /// # Errors
+    /// Returns an error if the config file cannot be written.
+    pub fn update_flags(&mut self, marker: &str, options: &ShellInitOptions) -> io::Result<()> {
+        let modified = with_flags(&self.content, marker, options);
+        if modified == self.content {
+            Ok(())
+        } else {
+            self.write(modified)
+        }
+    }
+
+    /// Replace the file through a temp file and rename, so a crash mid-write
+    /// cannot truncate the user's shell config. A symlinked config (dotfile
+    /// managers) stays a symlink, and the file keeps its permissions.
+    fn write(&mut self, content: String) -> io::Result<()> {
+        let target =
+            fs::canonicalize(&self.config_path).unwrap_or_else(|_| self.config_path.clone());
+        let parent = target.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
                 "config path has no parent directory",
             )
         })?;
         fs::create_dir_all(parent)?;
 
         let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-        std::io::Write::write_all(&mut tmp, edit.modified.as_bytes())?;
-        tmp.persist(&self.config_path).map_err(|e| e.error)?;
+        tmp.write_all(content.as_bytes())?;
+        if let Ok(metadata) = fs::metadata(&target) {
+            fs::set_permissions(tmp.path(), metadata.permissions())?;
+        }
+        tmp.persist(&target)?;
 
-        self.content.clone_from(&edit.modified);
-
+        self.content = content;
         Ok(())
     }
+}
 
-    fn add_flag_to_init(content: &str, marker: &str, flag: &str) -> String {
-        let mut result = String::new();
-        for line in content.lines() {
-            if line.contains(marker) && !line.contains(flag) {
-                let modified_line = line.replacen(marker, &format!("{marker} {flag}"), 1);
-                result.push_str(&modified_line);
+/// `content` with the flags on every line containing `marker` set to match
+/// `options`. Other lines and all line endings are kept as they are.
+fn with_flags(content: &str, marker: &str, options: &ShellInitOptions) -> String {
+    let mut result = String::with_capacity(content.len());
+    for line_with_ending in content.split_inclusive('\n') {
+        let line = line_with_ending.trim_end_matches(['\r', '\n']);
+        if line.contains(marker) {
+            let mut line = line.to_string();
+            for (flag, enabled) in [
+                ("--use-on-cd", options.use_on_cd),
+                ("--resolve-engines", options.resolve_engines),
+                ("--corepack-enabled", options.corepack_enabled),
+            ] {
+                set_flag(&mut line, marker, flag, enabled);
+            }
+            result.push_str(&line);
+        } else {
+            result.push_str(line);
+        }
+        result.push_str(&line_with_ending[line.len()..]);
+    }
+    result
+}
+
+/// Add `flag` right after `marker`, or remove it, so that its presence on
+/// `line` matches `enabled`.
+fn set_flag(line: &mut String, marker: &str, flag: &str, enabled: bool) {
+    match (find_flag(line, flag), enabled) {
+        (None, true) => {
+            if let Some(start) = line.find(marker) {
+                line.insert_str(start + marker.len(), &format!(" {flag}"));
+            }
+        }
+        (Some(start), false) => {
+            let bytes = line.as_bytes();
+            let end = start + flag.len();
+            // Take one adjacent space along to avoid leaving a double space.
+            let range = if start > 0 && bytes[start - 1] == b' ' {
+                start - 1..end
+            } else if bytes.get(end) == Some(&b' ') {
+                start..end + 1
             } else {
-                result.push_str(line);
-            }
-            result.push('\n');
+                start..end
+            };
+            line.replace_range(range, "");
         }
-        if !content.ends_with('\n') && result.ends_with('\n') {
-            result.pop();
-        }
-        result
-    }
-
-    fn remove_flag_from_init(content: &str, marker: &str, flag: &str) -> String {
-        let mut result = String::new();
-        for line in content.lines() {
-            if line.contains(marker) {
-                let modified_line = Self::remove_flag_token(line, flag);
-                result.push_str(&modified_line);
-            } else {
-                result.push_str(line);
-            }
-            result.push('\n');
-        }
-        if !content.ends_with('\n') && result.ends_with('\n') {
-            result.pop();
-        }
-        result
-    }
-
-    /// Remove a CLI flag token from a line, matching only whole tokens.
-    ///
-    /// A flag like `--use-on-cd` will not match inside `--use-on-cd-auto`.
-    fn remove_flag_token(line: &str, flag: &str) -> String {
-        let bytes = line.as_bytes();
-        let flag_bytes = flag.as_bytes();
-        let mut search_from = 0;
-
-        while let Some(rel) = line[search_from..].find(flag) {
-            let start = search_from + rel;
-            let end = start + flag_bytes.len();
-
-            let before_ok = start == 0 || !Self::is_flag_char(bytes[start - 1]);
-            let after_ok = end == bytes.len() || !Self::is_flag_char(bytes[end]);
-
-            if before_ok && after_ok {
-                // Remove flag and one adjacent space to avoid double spaces.
-                let (rm_start, rm_end) = if start > 0 && bytes[start - 1] == b' ' {
-                    (start - 1, end)
-                } else if end < bytes.len() && bytes[end] == b' ' {
-                    (start, end + 1)
-                } else {
-                    (start, end)
-                };
-                return format!("{}{}", &line[..rm_start], &line[rm_end..]);
-            }
-
-            search_from = start + 1;
-        }
-
-        line.to_string()
-    }
-
-    /// Characters that can appear inside a CLI flag token (`a-z`, `0-9`, `-`).
-    fn is_flag_char(b: u8) -> bool {
-        b.is_ascii_alphanumeric() || b == b'-'
+        _ => {}
     }
 }
 
-pub struct ShellConfigEdit {
-    pub modified: String,
-    pub changes: Vec<String>,
-}
+/// Byte offset of `flag` on `line` as a whole token: `--use-on-cd` is not
+/// found inside `--use-on-cd-auto`.
+fn find_flag(line: &str, flag: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let is_flag_char = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'-';
 
-impl ShellConfigEdit {
-    #[must_use]
-    pub fn has_changes(&self) -> bool {
-        !self.changes.is_empty()
-    }
+    line.match_indices(flag)
+        .map(|(start, _)| start)
+        .find(|&start| {
+            let before = start.checked_sub(1).map(|index| &bytes[index]);
+            let after = bytes.get(start + flag.len());
+            !before.is_some_and(is_flag_char) && !after.is_some_and(is_flag_char)
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn create_test_config(content: &str) -> ShellConfig {
-        ShellConfig {
-            shell_type: ShellType::Bash,
-            config_path: PathBuf::from("/test/.bashrc"),
-            content: content.to_string(),
+    fn options(use_on_cd: bool, resolve_engines: bool) -> ShellInitOptions {
+        ShellInitOptions {
+            use_on_cd,
+            resolve_engines,
+            corepack_enabled: false,
         }
     }
 
     #[test]
-    fn has_init_true() {
-        let config = create_test_config(r#"eval "$(fnm env --shell bash)""#);
-        assert!(config.has_init("fnm env"));
-    }
+    fn detect_options_reads_only_lines_with_marker() {
+        let config = ShellConfig {
+            config_path: PathBuf::from("/test/.bashrc"),
+            content: "eval \"$(fnm env --use-on-cd --shell bash)\"\n\
+                      eval \"$(other env --resolve-engines --corepack-enabled)\"\n"
+                .to_string(),
+        };
 
-    #[test]
-    fn has_init_false() {
-        let config = create_test_config("export PATH=$PATH:/usr/bin");
-        assert!(!config.has_init("fnm env"));
-    }
+        let options = config.detect_options("fnm env");
 
-    #[test]
-    fn has_init_empty() {
-        let config = create_test_config("");
-        assert!(!config.has_init("fnm env"));
-    }
-
-    #[test]
-    fn detect_options_all_flags() {
-        let config = create_test_config(
-            r#"eval "$(fnm env --use-on-cd --resolve-engines --corepack-enabled --shell bash)""#,
-        );
-        let options = config.detect_options("fnm env").unwrap();
-        assert!(options.use_on_cd);
-        assert!(options.resolve_engines);
-        assert!(options.corepack_enabled);
-    }
-
-    #[test]
-    fn detect_options_no_flags() {
-        let config = create_test_config(r#"eval "$(fnm env --shell bash)""#);
-        let options = config.detect_options("fnm env").unwrap();
-        assert!(!options.use_on_cd);
-        assert!(!options.resolve_engines);
-        assert!(!options.corepack_enabled);
-    }
-
-    #[test]
-    fn detect_options_partial_flags() {
-        let config = create_test_config(r#"eval "$(fnm env --use-on-cd --shell bash)""#);
-        let options = config.detect_options("fnm env").unwrap();
         assert!(options.use_on_cd);
         assert!(!options.resolve_engines);
         assert!(!options.corepack_enabled);
     }
 
     #[test]
-    fn detect_options_no_marker() {
-        let config = create_test_config("export PATH=$PATH");
-        assert!(config.detect_options("fnm env").is_none());
-    }
-
-    #[test]
-    fn detect_options_ignores_other_backend_flags() {
-        let config = create_test_config(
-            r#"eval "$(fnm env --shell bash)"
-eval "$(nvm env --use-on-cd --resolve-engines --corepack-enabled --shell bash)""#,
-        );
-        let options = config.detect_options("fnm env").unwrap();
-        assert!(!options.use_on_cd);
-        assert!(!options.resolve_engines);
-        assert!(!options.corepack_enabled);
-    }
-
-    #[test]
-    fn add_init() {
-        let mut config = create_test_config("# My bashrc\nexport PATH=$PATH");
-        let edit = config.add_init(
-            r#"eval "$(fnm env --shell bash)""#,
-            "fnm (Fast Node Manager)",
-        );
-
-        assert!(edit.has_changes());
-        assert!(edit.modified.contains("fnm env"));
-        assert!(edit.modified.contains("# fnm (Fast Node Manager)"));
-    }
-
-    #[test]
-    fn add_flag_to_init() {
-        let content = r#"eval "$(fnm env --shell bash)""#;
-        let result = ShellConfig::add_flag_to_init(content, "fnm env", "--use-on-cd");
-        assert!(result.contains("fnm env --use-on-cd"));
-    }
-
-    #[test]
-    fn add_flag_preserves_existing() {
-        let content = r#"eval "$(fnm env --use-on-cd --shell bash)""#;
-        let result = ShellConfig::add_flag_to_init(content, "fnm env", "--resolve-engines");
-        assert!(result.contains("--use-on-cd"));
-        assert!(result.contains("--resolve-engines"));
-    }
-
-    #[test]
-    fn remove_flag_from_init() {
-        let content = r#"eval "$(fnm env --use-on-cd --shell bash)""#;
-        let result = ShellConfig::remove_flag_from_init(content, "fnm env", "--use-on-cd");
-        assert!(!result.contains("--use-on-cd"));
-        assert!(result.contains("fnm env"));
-    }
-
-    #[test]
-    fn remove_flag_preserves_others() {
-        let content = r#"eval "$(fnm env --use-on-cd --resolve-engines --shell bash)""#;
-        let result = ShellConfig::remove_flag_from_init(content, "fnm env", "--use-on-cd");
-        assert!(!result.contains("--use-on-cd"));
-        assert!(result.contains("--resolve-engines"));
-    }
-
-    #[test]
-    fn remove_flag_does_not_match_prefix() {
-        let content = r#"eval "$(fnm env --use-on-cd-auto --shell bash)""#;
-        let result = ShellConfig::remove_flag_from_init(content, "fnm env", "--use-on-cd");
-        assert!(
-            result.contains("--use-on-cd-auto"),
-            "should not corrupt longer flag: {result}"
+    fn with_flags_adds_flag_after_marker() {
+        assert_eq!(
+            with_flags(
+                r#"eval "$(fnm env --use-on-cd --shell bash)""#,
+                "fnm env",
+                &options(true, true)
+            ),
+            r#"eval "$(fnm env --resolve-engines --use-on-cd --shell bash)""#
         );
     }
 
     #[test]
-    fn remove_flag_exact_match_with_similar_prefix() {
-        let content = r#"eval "$(fnm env --use-on-cd-auto --use-on-cd --shell bash)""#;
-        let result = ShellConfig::remove_flag_from_init(content, "fnm env", "--use-on-cd");
-        assert!(!result.contains(" --use-on-cd "));
-        assert!(result.contains("--use-on-cd-auto"));
+    fn with_flags_matches_whole_flag_tokens() {
+        let longer_only = r#"eval "$(fnm env --use-on-cd-auto --shell bash)""#;
+        assert_eq!(
+            with_flags(longer_only, "fnm env", &options(false, false)),
+            longer_only
+        );
+        assert_eq!(
+            with_flags(
+                r#"eval "$(fnm env --use-on-cd-auto --use-on-cd --shell bash)""#,
+                "fnm env",
+                &options(false, false)
+            ),
+            longer_only
+        );
     }
 
     #[test]
-    fn remove_flag_only_flag() {
-        let content = r#"eval "$(fnm env --use-on-cd)""#;
-        let result = ShellConfig::remove_flag_from_init(content, "fnm env", "--use-on-cd");
-        assert!(!result.contains("--use-on-cd"));
-        assert!(result.contains("fnm env"));
+    fn with_flags_ignores_flags_on_lines_without_marker() {
+        assert_eq!(
+            with_flags(
+                "other-tool --use-on-cd\neval \"$(fnm env --resolve-engines)\"\n",
+                "fnm env",
+                &options(true, false)
+            ),
+            "other-tool --use-on-cd\neval \"$(fnm env --use-on-cd)\"\n"
+        );
     }
 
     #[test]
-    fn update_flags_add() {
-        let mut config = create_test_config(r#"eval "$(fnm env --shell bash)""#);
-        let options = ShellInitOptions {
-            use_on_cd: true,
-            resolve_engines: false,
-            corepack_enabled: false,
-        };
-        let edit = config.update_flags("fnm env", &options);
-
-        assert!(edit.has_changes());
-        assert!(edit.modified.contains("--use-on-cd"));
-    }
-
-    #[test]
-    fn update_flags_remove() {
-        let mut config = create_test_config(r#"eval "$(fnm env --use-on-cd --shell bash)""#);
-        let options = ShellInitOptions {
-            use_on_cd: false,
-            resolve_engines: false,
-            corepack_enabled: false,
-        };
-        let edit = config.update_flags("fnm env", &options);
-
-        assert!(edit.has_changes());
-        assert!(!edit.modified.contains("--use-on-cd"));
-    }
-
-    #[test]
-    fn update_flags_no_change() {
-        let mut config = create_test_config(r#"eval "$(fnm env --use-on-cd --shell bash)""#);
-        let options = ShellInitOptions {
-            use_on_cd: true,
-            resolve_engines: false,
-            corepack_enabled: false,
-        };
-        let edit = config.update_flags("fnm env", &options);
-
-        assert!(!edit.has_changes());
-    }
-
-    #[test]
-    fn shell_config_edit_has_changes() {
-        let edit = ShellConfigEdit {
-            modified: "new".to_string(),
-            changes: vec!["Added something".to_string()],
-        };
-        assert!(edit.has_changes());
-    }
-
-    #[test]
-    fn shell_config_edit_no_changes() {
-        let edit = ShellConfigEdit {
-            modified: "same".to_string(),
-            changes: vec![],
-        };
-        assert!(!edit.has_changes());
+    fn with_flags_preserves_line_endings() {
+        assert_eq!(
+            with_flags(
+                "# profile\r\nfnm env --use-on-cd | Out-String | Invoke-Expression\r\n\r\nunix line\nlast",
+                "fnm env",
+                &options(false, true)
+            ),
+            "# profile\r\nfnm env --resolve-engines | Out-String | Invoke-Expression\r\n\r\nunix line\nlast"
+        );
     }
 }

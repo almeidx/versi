@@ -1,6 +1,3 @@
-use super::LaunchAtLoginError;
-use thiserror::Error;
-
 pub(crate) fn set_update_badge(visible: bool) {
     use std::ptr;
 
@@ -18,14 +15,6 @@ pub(crate) fn set_update_badge(visible: bool) {
         CreateIconIndirect, DestroyIcon, HICON, ICONINFO,
     };
     use windows::core::{PCWSTR, w};
-
-    #[derive(Debug, Error)]
-    enum BadgeError {
-        #[error(transparent)]
-        Windows(#[from] windows::core::Error),
-        #[error(transparent)]
-        Io(#[from] std::io::Error),
-    }
 
     struct GdiGuard {
         dc: Option<HDC>,
@@ -65,7 +54,7 @@ pub(crate) fn set_update_badge(visible: bool) {
 
         let com_initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
 
-        let result = (|| -> Result<(), BadgeError> {
+        let result = (|| -> windows::core::Result<()> {
             let taskbar: ITaskbarList3 = CoCreateInstance(
                 &windows::Win32::UI::Shell::TaskbarList,
                 None,
@@ -124,71 +113,28 @@ pub(crate) fn set_update_badge(visible: bool) {
             let dc = CreateCompatibleDC(None);
             guard.dc = Some(dc);
             let mut bits_ptr: *mut std::ffi::c_void = ptr::null_mut();
-            guard.color_bitmap = Some(CreateDIBSection(
-                Some(dc),
-                &bmi,
-                DIB_RGB_COLORS,
-                &mut bits_ptr,
-                None,
-                0,
-            )?);
+            let color_bitmap =
+                CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0)?;
+            guard.color_bitmap = Some(color_bitmap);
             ptr::copy_nonoverlapping(pixels.as_ptr(), bits_ptr as *mut u8, pixels.len());
 
-            // Create mask bitmap (all zeros = fully opaque)
-            let mask_bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: size,
-                    biHeight: size,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
+            // Mask bitmap (all zeros = fully opaque)
             let mut mask_bits_ptr: *mut std::ffi::c_void = ptr::null_mut();
-            guard.mask_bitmap = Some(CreateDIBSection(
-                Some(dc),
-                &mask_bmi,
-                DIB_RGB_COLORS,
-                &mut mask_bits_ptr,
-                None,
-                0,
-            )?);
+            let mask_bitmap =
+                CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut mask_bits_ptr, None, 0)?;
+            guard.mask_bitmap = Some(mask_bitmap);
             ptr::write_bytes(mask_bits_ptr as *mut u8, 0, pixels.len());
 
-            let mask_bitmap = guard
-                .mask_bitmap
-                .as_ref()
-                .copied()
-                .ok_or_else(|| std::io::Error::other("failed to create mask bitmap"))?;
-            let color_bitmap = guard
-                .color_bitmap
-                .as_ref()
-                .copied()
-                .ok_or_else(|| std::io::Error::other("failed to create color bitmap"))?;
-
-            let icon_info = ICONINFO {
+            let icon = CreateIconIndirect(&ICONINFO {
                 fIcon: true.into(),
                 xHotspot: 0,
                 yHotspot: 0,
                 hbmMask: mask_bitmap,
                 hbmColor: color_bitmap,
-            };
+            })?;
+            guard.icon = Some(icon);
 
-            guard.icon = Some(CreateIconIndirect(&icon_info)?);
-            let icon = guard
-                .icon
-                .as_ref()
-                .copied()
-                .ok_or_else(|| std::io::Error::other("failed to create overlay icon"))?;
-            let result = taskbar.SetOverlayIcon(hwnd, icon, w!("Update available"));
-
-            // Guard's Drop cleans up dc, color_bitmap, mask_bitmap, icon
-
-            result?;
-            Ok(())
+            taskbar.SetOverlayIcon(hwnd, icon, w!("Update available"))
         })();
 
         if com_initialized {
@@ -207,7 +153,7 @@ pub(crate) fn is_wayland() -> bool {
     false
 }
 
-pub(crate) fn set_launch_at_login(enable: bool) -> Result<(), LaunchAtLoginError> {
+pub(crate) fn set_launch_at_login(enable: bool) -> std::io::Result<()> {
     use windows_sys::Win32::System::Registry::{
         HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
         RegSetValueExW,
@@ -219,9 +165,7 @@ pub(crate) fn set_launch_at_login(enable: bool) -> Result<(), LaunchAtLoginError
     let value_name: Vec<u16> = "Versi\0".encode_utf16().collect();
 
     let exe = if enable {
-        Some(std::env::current_exe().map_err(|error| {
-            LaunchAtLoginError::io("failed to resolve current executable", error)
-        })?)
+        Some(std::env::current_exe()?)
     } else {
         None
     };
@@ -238,10 +182,7 @@ pub(crate) fn set_launch_at_login(enable: bool) -> Result<(), LaunchAtLoginError
             &mut hkey,
         );
         if status != 0 {
-            return Err(LaunchAtLoginError::Registry {
-                operation: "RegOpenKeyExW",
-                status,
-            });
+            return Err(std::io::Error::from_raw_os_error(status as i32));
         }
 
         let result = if let Some(exe) = exe {
@@ -263,14 +204,7 @@ pub(crate) fn set_launch_at_login(enable: bool) -> Result<(), LaunchAtLoginError
         RegCloseKey(hkey);
 
         if result != 0 && !(result == 2 && !enable) {
-            return Err(LaunchAtLoginError::Registry {
-                operation: if enable {
-                    "RegSetValueExW"
-                } else {
-                    "RegDeleteValueW"
-                },
-                status: result,
-            });
+            return Err(std::io::Error::from_raw_os_error(result as i32));
         }
     }
 
@@ -298,15 +232,11 @@ mod tests {
     use super::quote_windows_command_arg;
 
     #[test]
-    fn quote_windows_command_arg_quotes_whitespace() {
+    fn quote_windows_command_arg_quotes_only_paths_with_whitespace() {
         assert_eq!(
             quote_windows_command_arg("C:\\Program Files\\versi\\versi.exe"),
             "\"C:\\Program Files\\versi\\versi.exe\""
         );
-    }
-
-    #[test]
-    fn quote_windows_command_arg_leaves_simple_path_unquoted() {
         assert_eq!(
             quote_windows_command_arg("C:\\versi\\versi.exe"),
             "C:\\versi\\versi.exe"

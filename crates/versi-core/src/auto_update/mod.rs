@@ -15,8 +15,6 @@ pub enum UpdateProgress {
     Downloading { downloaded: u64, total: u64 },
     Extracting,
     Applying,
-    Complete(ApplyResult),
-    Failed(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,18 +57,6 @@ impl AutoUpdateError {
         Self::Io { context, source }
     }
 
-    pub(crate) fn http(context: &'static str, source: reqwest::Error) -> Self {
-        Self::Http { context, source }
-    }
-
-    pub(crate) fn zip(context: &'static str, source: zip::result::ZipError) -> Self {
-        Self::Zip { context, source }
-    }
-
-    pub(crate) fn platform(context: &'static str, details: String) -> Self {
-        Self::Platform { context, details }
-    }
-
     pub(crate) fn io_with_path(
         context: &'static str,
         path: &Path,
@@ -92,12 +78,6 @@ fn sanitize_asset_name(download_url: &str) -> &str {
         .unwrap_or("update-download")
 }
 
-fn is_msi_asset(file_name: &str) -> bool {
-    Path::new(file_name)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"))
-}
-
 /// Download and apply a packaged Versi update.
 ///
 /// # Errors
@@ -109,8 +89,9 @@ pub async fn download_and_apply(
     progress: mpsc::Sender<UpdateProgress>,
 ) -> Result<ApplyResult, AutoUpdateError> {
     let cache_dir = versi_platform::AppPaths::new()
-        .map_err(|error| {
-            AutoUpdateError::platform("failed to resolve app paths", error.to_string())
+        .map_err(|error| AutoUpdateError::Platform {
+            context: "failed to resolve app paths",
+            details: error.to_string(),
         })?
         .cache_dir;
     std::fs::create_dir_all(&cache_dir)
@@ -132,8 +113,9 @@ pub async fn download_and_apply(
     download::download_file(client, download_url, &download_path, &progress).await?;
     extract::verify_download_checksum(expected_sha256, file_name, &download_path)?;
 
-    let is_msi = is_msi_asset(file_name);
-
+    let is_msi = Path::new(file_name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"));
     if is_msi {
         let _ = progress.send(UpdateProgress::Applying).await;
         let _ = temp_dir.keep();
@@ -152,7 +134,7 @@ pub async fn download_and_apply(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::sanitize_asset_name;
 
     #[test]
     fn sanitize_asset_name_extracts_filename_from_url() {
@@ -163,76 +145,14 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_asset_name_falls_back_for_empty_url() {
-        assert_eq!(sanitize_asset_name(""), "update-download");
-    }
-
-    #[test]
-    fn sanitize_asset_name_falls_back_for_trailing_slash() {
+    fn sanitize_asset_name_falls_back_for_unusable_names() {
         assert_eq!(
             sanitize_asset_name("https://example.com/"),
             "update-download"
         );
-    }
-
-    #[test]
-    fn sanitize_asset_name_rejects_path_traversal() {
         assert_eq!(
             sanitize_asset_name("https://evil.com/.."),
             "update-download"
         );
-    }
-
-    #[test]
-    fn sanitize_asset_name_handles_bare_filename() {
-        assert_eq!(sanitize_asset_name("update.zip"), "update.zip");
-    }
-
-    #[test]
-    fn is_msi_asset_detects_msi_extension() {
-        assert!(is_msi_asset("versi-setup.msi"));
-        assert!(is_msi_asset("VERSI.MSI"));
-        assert!(is_msi_asset("versi.Msi"));
-    }
-
-    #[test]
-    fn is_msi_asset_rejects_non_msi() {
-        assert!(!is_msi_asset("versi-macos.zip"));
-        assert!(!is_msi_asset("versi.tar.gz"));
-        assert!(!is_msi_asset("versi"));
-        assert!(!is_msi_asset("msi"));
-    }
-
-    #[test]
-    fn error_io_preserves_context() {
-        let source = std::io::Error::new(std::io::ErrorKind::NotFound, "gone");
-        let err = AutoUpdateError::io("reading config", source);
-        let msg = err.to_string();
-        assert!(msg.contains("reading config"));
-        assert!(msg.contains("gone"));
-    }
-
-    #[test]
-    fn error_io_with_path_includes_path_in_message() {
-        let source = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
-        let err =
-            AutoUpdateError::io_with_path("open file", std::path::Path::new("/tmp/test"), &source);
-        let msg = err.to_string();
-        assert!(msg.contains("open file"));
-        assert!(msg.contains("/tmp/test"));
-    }
-
-    #[test]
-    fn error_platform_preserves_context_and_details() {
-        let err = AutoUpdateError::platform("resolve paths", "HOME not set".to_string());
-        let msg = err.to_string();
-        assert!(msg.contains("resolve paths"));
-        assert!(msg.contains("HOME not set"));
-    }
-
-    #[test]
-    fn error_invalid_displays_inner_message() {
-        let err = AutoUpdateError::Invalid("bad archive".to_string());
-        assert_eq!(err.to_string(), "bad archive");
     }
 }

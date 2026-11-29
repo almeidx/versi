@@ -4,7 +4,7 @@ use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::http::response_snippet;
+use crate::http::error_body_snippet;
 
 const SECURITY_INDEX_URL: &str =
     "https://raw.githubusercontent.com/nodejs/security-wg/main/vuln/core/index.json";
@@ -27,40 +27,6 @@ pub struct SecurityAdvisory {
     pub overview: String,
     #[serde(default, rename = "affectedEnvironments")]
     pub affected_environments: Vec<String>,
-}
-
-impl SecurityAdvisory {
-    #[must_use]
-    pub fn affects_version_on_platform(&self, version: &str, platform: &str) -> bool {
-        if !self.affected_environment_matches(platform) {
-            return false;
-        }
-
-        let Some(version) = parse_node_semver(version) else {
-            return false;
-        };
-
-        let vulnerable = matches_requirement_expression(&self.vulnerable, &version);
-        if !vulnerable {
-            return false;
-        }
-
-        let patched = matches_requirement_expression(&self.patched, &version);
-        !patched
-    }
-
-    #[must_use]
-    pub fn prepare(&self) -> PreparedAdvisory<'_> {
-        PreparedAdvisory {
-            vulnerable: parse_requirement_expression(&self.vulnerable),
-            patched: parse_requirement_expression(&self.patched),
-            advisory: self,
-        }
-    }
-
-    fn affected_environment_matches(&self, platform: &str) -> bool {
-        affected_environment_matches(&self.affected_environments, platform)
-    }
 }
 
 #[derive(Debug, Error)]
@@ -90,37 +56,15 @@ pub async fn fetch_security_advisories(
         .await
         .map_err(SecurityAdvisoryError::Request)?;
 
-    if !response.status().is_success() {
-        let status = response.status();
-        let body_snippet = response
-            .text()
-            .await
-            .ok()
-            .map_or_default(|body| response_snippet(&body, 160));
+    let status = response.status();
+    if !status.is_success() {
         return Err(SecurityAdvisoryError::HttpStatus {
             status,
-            body_snippet,
+            body_snippet: error_body_snippet(response).await,
         });
     }
 
     response.json().await.map_err(SecurityAdvisoryError::Parse)
-}
-
-fn affected_environment_matches(environments: &[String], platform: &str) -> bool {
-    if environments.is_empty() {
-        return true;
-    }
-
-    let platform = platform.to_ascii_lowercase();
-    environments.iter().any(|entry| {
-        let entry = entry.to_ascii_lowercase();
-        entry == "all" || entry == platform
-    })
-}
-
-fn parse_node_semver(input: &str) -> Option<Version> {
-    let normalized = input.trim().strip_prefix('v').unwrap_or(input.trim());
-    Version::parse(normalized).ok()
 }
 
 fn parse_requirement_expression(requirement: &str) -> Vec<VersionReq> {
@@ -132,39 +76,8 @@ fn parse_requirement_expression(requirement: &str) -> Vec<VersionReq> {
         .collect()
 }
 
-fn matches_requirement_expression(requirement: &str, version: &Version) -> bool {
-    parse_requirement_expression(requirement)
-        .iter()
-        .any(|req| req.matches(version))
-}
-
-pub struct PreparedAdvisory<'a> {
-    vulnerable: Vec<VersionReq>,
-    patched: Vec<VersionReq>,
-    advisory: &'a SecurityAdvisory,
-}
-
-impl PreparedAdvisory<'_> {
-    #[must_use]
-    pub fn affects_version_on_platform(&self, version: &str, platform: &str) -> bool {
-        if !self.advisory.affected_environment_matches(platform) {
-            return false;
-        }
-
-        let Some(version) = parse_node_semver(version) else {
-            return false;
-        };
-
-        let vulnerable = self.vulnerable.iter().any(|req| req.matches(&version));
-        if !vulnerable {
-            return false;
-        }
-
-        let patched = self.patched.iter().any(|req| req.matches(&version));
-        !patched
-    }
-}
-
+/// The matching half of a [`SecurityAdvisory`], with its version ranges parsed
+/// once so it can be checked against many versions.
 #[derive(Debug)]
 pub struct CachedPreparedAdvisory {
     vulnerable: Vec<VersionReq>,
@@ -184,34 +97,35 @@ impl CachedPreparedAdvisory {
 
     #[must_use]
     pub fn affects_version_on_platform(&self, version: &str, platform: &str) -> bool {
-        if !affected_environment_matches(&self.affected_environments, platform) {
+        let environments = &self.affected_environments;
+        if !environments.is_empty()
+            && !environments.iter().any(|entry| {
+                entry.eq_ignore_ascii_case("all") || entry.eq_ignore_ascii_case(platform)
+            })
+        {
             return false;
         }
 
-        let Some(version) = parse_node_semver(version) else {
+        let version = version.trim();
+        let Ok(version) = Version::parse(version.strip_prefix('v').unwrap_or(version)) else {
             return false;
         };
 
-        let vulnerable = self.vulnerable.iter().any(|req| req.matches(&version));
-        if !vulnerable {
-            return false;
-        }
-
-        let patched = self.patched.iter().any(|req| req.matches(&version));
-        !patched
+        self.vulnerable.iter().any(|req| req.matches(&version))
+            && !self.patched.iter().any(|req| req.matches(&version))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::SecurityAdvisory;
+    use super::{CachedPreparedAdvisory, SecurityAdvisory};
 
     fn advisory(
         vulnerable: &str,
         patched: &str,
         affected_environments: &[&str],
-    ) -> SecurityAdvisory {
-        SecurityAdvisory {
+    ) -> CachedPreparedAdvisory {
+        CachedPreparedAdvisory::from_advisory(&SecurityAdvisory {
             cve: vec!["CVE-2026-0001".to_string()],
             vulnerable: vulnerable.to_string(),
             patched: patched.to_string(),
@@ -223,7 +137,7 @@ mod tests {
                 .iter()
                 .map(std::string::ToString::to_string)
                 .collect(),
-        }
+        })
     }
 
     #[test]
@@ -233,6 +147,8 @@ mod tests {
         assert!(advisory.affects_version_on_platform("v20.19.4", "darwin"));
         assert!(advisory.affects_version_on_platform("22.21.1", "linux"));
         assert!(!advisory.affects_version_on_platform("24.1.0", "linux"));
+        assert!(!advisory.affects_version_on_platform("v20.20.0", "linux"));
+        assert!(!advisory.affects_version_on_platform("v22.22.0", "linux"));
     }
 
     #[test]
@@ -246,18 +162,11 @@ mod tests {
     }
 
     #[test]
-    fn affects_version_on_platform_excludes_patched_versions() {
-        let advisory = advisory("24.x", "^24.13.0", &["all"]);
-
-        assert!(advisory.affects_version_on_platform("v24.12.0", "darwin"));
-        assert!(!advisory.affects_version_on_platform("v24.13.0", "darwin"));
-    }
-
-    #[test]
     fn affects_version_on_platform_filters_platforms() {
-        let advisory = advisory("22.x", "^22.22.0", &["linux", "win32"]);
+        let advisory = advisory("22.x", "^22.22.0", &["Linux", "win32"]);
 
         assert!(advisory.affects_version_on_platform("v22.21.1", "linux"));
+        assert!(advisory.affects_version_on_platform("v22.21.1", "LINUX"));
         assert!(advisory.affects_version_on_platform("v22.21.1", "win32"));
         assert!(!advisory.affects_version_on_platform("v22.21.1", "darwin"));
     }
@@ -270,84 +179,10 @@ mod tests {
     }
 
     #[test]
-    fn prepared_advisory_matches_unprepared_across_cases() {
-        fn check(vulnerable: &str, patched: &str, envs: &[&str], version: &str, platform: &str) {
-            let adv = advisory(vulnerable, patched, envs);
-            let prepared = adv.prepare();
-            assert_eq!(
-                adv.affects_version_on_platform(version, platform),
-                prepared.affects_version_on_platform(version, platform),
-                "mismatch for version={version} platform={platform} vulnerable={vulnerable} patched={patched}"
-            );
-        }
-
-        check(
-            "20.x || 22.x",
-            "^20.20.0 || ^22.22.0",
-            &["all"],
-            "v20.19.4",
-            "darwin",
-        );
-        check(
-            "20.x || 22.x",
-            "^20.20.0 || ^22.22.0",
-            &["all"],
-            "24.1.0",
-            "linux",
-        );
-        check("24.x", "^24.13.0", &["all"], "v24.12.0", "darwin");
-        check("24.x", "^24.13.0", &["all"], "v24.13.0", "darwin");
-        check(
-            "22.x",
-            "^22.22.0",
-            &["linux", "win32"],
-            "v22.21.1",
-            "darwin",
-        );
-        check("22.x", "^22.22.0", &["linux", "win32"], "v22.21.1", "linux");
-        check(
-            "<= 10 || <6.2.0",
-            ">= 10.9.0 || ^6.2.1",
-            &["all"],
-            "v10.8.0",
-            "linux",
-        );
-        check(
-            "<= 10 || <6.2.0",
-            ">= 10.9.0 || ^6.2.1",
-            &["all"],
-            "v10.9.0",
-            "linux",
-        );
-        check("22.x", "^22.22.0", &["all"], "lts/*", "linux");
-        check("22.x", "^22.22.0", &[], "v22.21.1", "linux");
-    }
-
-    #[test]
-    fn prepared_advisory_reuses_parsed_requirements() {
-        let adv = advisory("20.x || 22.x", "^20.20.0 || ^22.22.0", &["all"]);
-        let prepared = adv.prepare();
-
-        assert!(prepared.affects_version_on_platform("v20.19.0", "linux"));
-        assert!(prepared.affects_version_on_platform("v22.21.0", "linux"));
-        assert!(!prepared.affects_version_on_platform("v20.20.0", "linux"));
-        assert!(!prepared.affects_version_on_platform("v22.22.0", "linux"));
-    }
-
-    #[test]
-    fn affected_environment_matches_is_case_insensitive() {
-        let adv = advisory("22.x", "^22.22.0", &["Linux"]);
-
-        assert!(adv.affects_version_on_platform("v22.21.0", "linux"));
-        assert!(adv.affects_version_on_platform("v22.21.0", "LINUX"));
-    }
-
-    #[test]
     fn empty_affected_environments_matches_all_platforms() {
         let adv = advisory("22.x", "^22.22.0", &[]);
 
         assert!(adv.affects_version_on_platform("v22.21.0", "darwin"));
-        assert!(adv.affects_version_on_platform("v22.21.0", "linux"));
         assert!(adv.affects_version_on_platform("v22.21.0", "win32"));
     }
 }

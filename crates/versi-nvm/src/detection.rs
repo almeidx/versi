@@ -1,319 +1,109 @@
-use std::path::{Path, PathBuf};
-use tokio::process::Command;
+use std::path::PathBuf;
 
-#[cfg(any(test, windows))]
-use versi_core::InstallerAttempt;
-use versi_platform::HideWindow;
+use versi_backend::{BackendDetection, BackendError};
 
-use crate::client::{NvmClient, NvmEnvironment};
+use crate::backend::NvmBackend;
 
-#[cfg(unix)]
-const NVM_GITHUB_OWNER: &str = "nvm-sh";
-#[cfg(unix)]
-const NVM_GITHUB_REPO: &str = "nvm";
-
-#[cfg(any(test, windows))]
-const NVM_WINDOWS_INSTALL_ATTEMPTS: [InstallerAttempt; 3] = [
-    InstallerAttempt {
-        label: "winget",
-        program: "winget",
-        args: &[
-            "install",
-            "--id",
-            "CoreyButler.NVMforWindows",
-            "--source",
-            "winget",
-            "--silent",
-            "--accept-source-agreements",
-            "--accept-package-agreements",
-        ],
-    },
-    InstallerAttempt {
-        label: "choco",
-        program: "choco",
-        args: &["install", "nvm", "-y"],
-    },
-    InstallerAttempt {
-        label: "scoop",
-        program: "scoop",
-        args: &["install", "nvm"],
-    },
-];
-
-#[cfg(any(test, windows))]
-fn nvm_windows_install_attempts() -> &'static [InstallerAttempt] {
-    &NVM_WINDOWS_INSTALL_ATTEMPTS
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct NvmDetection {
-    pub(crate) found: bool,
-    pub(crate) nvm_dir: Option<PathBuf>,
-    pub(crate) nvm_exe: Option<PathBuf>,
-    pub(crate) version: Option<String>,
-    pub(crate) variant: NvmVariant,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NvmVariant {
-    Unix,
-    Windows,
-    NotFound,
-}
-
-pub(crate) async fn detect_nvm() -> NvmDetection {
-    if let Some(detection) = detect_unix_nvm().await {
-        return detection;
-    }
-
-    if let Some(detection) = detect_windows_nvm().await {
-        return detection;
-    }
-
-    NvmDetection {
-        found: false,
-        nvm_dir: None,
-        nvm_exe: None,
-        version: None,
-        variant: NvmVariant::NotFound,
-    }
-}
-
-async fn detect_unix_nvm() -> Option<NvmDetection> {
-    let nvm_dir = find_unix_nvm_dir()?;
-
-    let nvm_sh = nvm_dir.join("nvm.sh");
-    if !nvm_sh.exists() {
-        return None;
-    }
-
-    let client = NvmClient::unix(nvm_dir.clone());
-    let version = match client.version().await {
-        Ok(v) => Some(v),
-        Err(e) => {
-            log::debug!("Failed to get nvm version at {}: {e}", nvm_dir.display());
-            None
-        }
+/// Detect nvm-sh (reported with `data_dir` set to its `NVM_DIR`) or
+/// nvm-windows (reported with only `path` set to its executable).
+pub(crate) async fn detect_nvm() -> BackendDetection {
+    let backend = if let Some(nvm_dir) = find_unix_nvm_dir() {
+        NvmBackend::Unix { nvm_dir }
+    } else if let Some(nvm_exe) = find_windows_nvm_exe() {
+        NvmBackend::Windows { nvm_exe }
+    } else {
+        return BackendDetection::default();
     };
 
-    Some(NvmDetection {
-        found: true,
-        nvm_dir: Some(nvm_dir),
-        nvm_exe: None,
+    let version = backend
+        .version()
+        .await
+        .inspect_err(|error| log::debug!("Failed to get nvm version from {backend:?}: {error}"))
+        .ok();
+    let (path, data_dir) = match backend {
+        NvmBackend::Unix { nvm_dir } => (nvm_dir.clone(), Some(nvm_dir)),
+        NvmBackend::Windows { nvm_exe } => (nvm_exe, None),
+    };
+
+    BackendDetection {
+        path: Some(path),
         version,
-        variant: NvmVariant::Unix,
-    })
+        data_dir,
+    }
 }
 
 fn find_unix_nvm_dir() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("NVM_DIR") {
-        let path = PathBuf::from(&dir);
-        if path.join("nvm.sh").exists() {
-            return Some(path);
+    [
+        std::env::var("NVM_DIR").ok().map(PathBuf::from),
+        dirs::home_dir().map(|home| home.join(".nvm")),
+        std::env::var("XDG_CONFIG_HOME")
+            .ok()
+            .map(|xdg| PathBuf::from(xdg).join("nvm")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|dir| dir.join("nvm.sh").exists())
+}
+
+fn find_windows_nvm_exe() -> Option<PathBuf> {
+    which::which("nvm").ok().or_else(|| {
+        ["APPDATA", "ProgramFiles"]
+            .into_iter()
+            .filter_map(|var| std::env::var(var).ok())
+            .map(|dir| PathBuf::from(dir).join("nvm").join("nvm.exe"))
+            .find(|path| path.exists())
+    })
+}
+
+#[cfg(unix)]
+pub(crate) async fn install_nvm() -> Result<(), BackendError> {
+    versi_backend::run_github_install_script("nvm-sh", "nvm", "install.sh", "nvm-install").await
+}
+
+#[cfg(windows)]
+pub(crate) async fn install_nvm() -> Result<(), BackendError> {
+    use versi_core::InstallerAttempt;
+
+    const ATTEMPTS: [InstallerAttempt; 3] = [
+        InstallerAttempt {
+            label: "winget",
+            program: "winget",
+            args: &[
+                "install",
+                "--id",
+                "CoreyButler.NVMforWindows",
+                "--source",
+                "winget",
+                "--silent",
+                "--accept-source-agreements",
+                "--accept-package-agreements",
+            ],
+        },
+        InstallerAttempt {
+            label: "choco",
+            program: "choco",
+            args: &["install", "nvm", "-y"],
+        },
+        InstallerAttempt {
+            label: "scoop",
+            program: "scoop",
+            args: &["install", "nvm"],
+        },
+    ];
+
+    let mut failures = Vec::new();
+    for attempt in &ATTEMPTS {
+        match versi_core::run_installer_attempt(attempt).await {
+            Ok(()) => return Ok(()),
+            Err(error) => failures.push(error.to_string()),
         }
     }
 
-    if let Some(home) = dirs::home_dir() {
-        let default = home.join(".nvm");
-        if default.join("nvm.sh").exists() {
-            return Some(default);
-        }
-    }
-
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        let path = PathBuf::from(xdg).join("nvm");
-        if path.join("nvm.sh").exists() {
-            return Some(path);
-        }
-    }
-
-    None
-}
-
-async fn detect_windows_nvm() -> Option<NvmDetection> {
-    if let Ok(path) = which::which("nvm") {
-        let version = get_windows_nvm_version(&path).await;
-        return Some(NvmDetection {
-            found: true,
-            nvm_dir: None,
-            nvm_exe: Some(path),
-            version,
-            variant: NvmVariant::Windows,
-        });
-    }
-
-    let candidates = get_windows_nvm_paths();
-    for path in candidates {
-        if path.exists() {
-            let version = get_windows_nvm_version(&path).await;
-            return Some(NvmDetection {
-                found: true,
-                nvm_dir: None,
-                nvm_exe: Some(path),
-                version,
-                variant: NvmVariant::Windows,
-            });
-        }
-    }
-
-    None
-}
-
-fn get_windows_nvm_paths() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        paths.push(PathBuf::from(&appdata).join("nvm").join("nvm.exe"));
-    }
-
-    if let Ok(pf) = std::env::var("ProgramFiles") {
-        paths.push(PathBuf::from(&pf).join("nvm").join("nvm.exe"));
-    }
-
-    paths
-}
-
-async fn get_windows_nvm_version(path: &Path) -> Option<String> {
-    let output = match Command::new(path)
-        .arg("version")
-        .hide_window()
-        .output()
-        .await
-    {
-        Ok(output) => output,
-        Err(e) => {
-            log::debug!("Failed to run nvm version at {}: {e}", path.display());
-            return None;
-        }
-    };
-
-    if output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Some(stdout.trim().to_string())
-    } else {
-        log::debug!(
-            "nvm version exited with {:?} at {}",
-            output.status.code(),
-            path.display()
-        );
-        None
-    }
-}
-
-pub(crate) fn detect_nvm_environment(detection: &NvmDetection) -> Option<NvmEnvironment> {
-    match detection.variant {
-        NvmVariant::Unix => detection.nvm_dir.as_ref().map(|dir| NvmEnvironment::Unix {
-            nvm_dir: dir.clone(),
-        }),
-        NvmVariant::Windows => detection
-            .nvm_exe
-            .as_ref()
-            .map(|exe| NvmEnvironment::Windows {
-                nvm_exe: exe.clone(),
-            }),
-        NvmVariant::NotFound => None,
-    }
-}
-
-pub(crate) async fn install_nvm() -> Result<(), versi_backend::BackendError> {
-    #[cfg(unix)]
-    {
-        return versi_backend::run_github_install_script(
-            NVM_GITHUB_OWNER,
-            NVM_GITHUB_REPO,
-            "install.sh",
-            "nvm-install",
-        )
-        .await;
-    }
-
-    #[cfg(windows)]
-    {
-        let mut failures = Vec::new();
-        for attempt in nvm_windows_install_attempts() {
-            match versi_core::run_installer_attempt(attempt).await {
-                Ok(()) => return Ok(()),
-                Err(error) => failures.push(error.to_string()),
-            }
-        }
-
-        Err(versi_backend::BackendError::install_failed(
-            "run installer command",
-            format!(
-                "all nvm-windows install attempts failed: {}",
-                failures.join("; ")
-            ),
-        ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::*;
-
-    #[test]
-    fn unix_variant_maps_to_unix_environment() {
-        let detection = NvmDetection {
-            found: true,
-            nvm_dir: Some(PathBuf::from("/home/user/.nvm")),
-            nvm_exe: None,
-            version: Some("0.40.1".to_string()),
-            variant: NvmVariant::Unix,
-        };
-        let env = detect_nvm_environment(&detection).unwrap();
-        assert!(
-            matches!(env, NvmEnvironment::Unix { nvm_dir } if nvm_dir == Path::new("/home/user/.nvm"))
-        );
-    }
-
-    #[test]
-    fn windows_variant_maps_to_windows_environment() {
-        let detection = NvmDetection {
-            found: true,
-            nvm_dir: None,
-            nvm_exe: Some(PathBuf::from("C:\\nvm\\nvm.exe")),
-            version: Some("1.1.12".to_string()),
-            variant: NvmVariant::Windows,
-        };
-        let env = detect_nvm_environment(&detection).unwrap();
-        assert!(
-            matches!(env, NvmEnvironment::Windows { nvm_exe } if nvm_exe == Path::new("C:\\nvm\\nvm.exe"))
-        );
-    }
-
-    #[test]
-    fn not_found_variant_returns_none() {
-        let detection = NvmDetection {
-            found: false,
-            nvm_dir: None,
-            nvm_exe: None,
-            version: None,
-            variant: NvmVariant::NotFound,
-        };
-        assert!(detect_nvm_environment(&detection).is_none());
-    }
-
-    #[test]
-    fn unix_with_missing_nvm_dir_returns_none() {
-        let detection = NvmDetection {
-            found: true,
-            nvm_dir: None,
-            nvm_exe: None,
-            version: Some("0.40.1".to_string()),
-            variant: NvmVariant::Unix,
-        };
-        assert!(detect_nvm_environment(&detection).is_none());
-    }
-
-    #[test]
-    fn windows_install_attempts_are_ordered_by_preference() {
-        let attempts = nvm_windows_install_attempts();
-
-        assert_eq!(attempts.len(), 3);
-        assert_eq!(attempts[0].program, "winget");
-        assert_eq!(attempts[1].program, "choco");
-        assert_eq!(attempts[2].program, "scoop");
-    }
+    Err(BackendError::install_failed(
+        "run installer command",
+        format!(
+            "all nvm-windows install attempts failed: {}",
+            failures.join("; ")
+        ),
+    ))
 }

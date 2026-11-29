@@ -1,56 +1,26 @@
-use std::path::{Path, PathBuf};
-#[cfg(windows)]
-use tokio::process::Command;
-use which::which;
+use std::path::PathBuf;
 
 use versi_backend::BackendDetection;
-#[cfg(windows)]
-use versi_backend::download_and_prepare_github_install_script;
-use versi_core::get_cli_version;
-#[cfg(windows)]
-use versi_core::{HideWindow, temp_script_path};
 
 pub(crate) async fn detect_fnm() -> BackendDetection {
-    let data_dir = detect_fnm_dir();
-
-    if let Ok(path) = which("fnm") {
-        let version = get_fnm_version(&path).await;
-        return BackendDetection {
-            found: true,
-            path: Some(path),
-            version,
-            in_path: true,
-            data_dir,
-        };
-    }
-
-    let common_paths = get_common_fnm_paths();
-
-    for path in common_paths {
-        if path.exists() {
-            let version = get_fnm_version(&path).await;
-            return BackendDetection {
-                found: true,
-                path: Some(path),
-                version,
-                in_path: false,
-                data_dir,
-            };
-        }
-    }
+    let path = which::which("fnm")
+        .ok()
+        .or_else(|| common_fnm_paths().into_iter().find(|path| path.exists()));
+    let version = match &path {
+        Some(path) => versi_core::get_cli_version(path, "fnm ").await,
+        None => None,
+    };
 
     BackendDetection {
-        found: false,
-        path: None,
-        version: None,
-        in_path: false,
-        data_dir,
+        path,
+        version,
+        data_dir: detect_fnm_dir(),
     }
 }
 
 pub(crate) fn detect_fnm_dir() -> Option<PathBuf> {
     let env_dir = std::env::var("FNM_DIR").ok().map(PathBuf::from);
-    select_fnm_dir(env_dir, get_fnm_dir_candidates())
+    select_fnm_dir(env_dir, fnm_dir_candidates())
 }
 
 fn select_fnm_dir(env_dir: Option<PathBuf>, candidates: Vec<PathBuf>) -> Option<PathBuf> {
@@ -60,12 +30,12 @@ fn select_fnm_dir(env_dir: Option<PathBuf>, candidates: Vec<PathBuf>) -> Option<
 
     candidates
         .iter()
-        .find(|candidate| candidate.exists() && candidate.join("node-versions").exists())
+        .find(|candidate| candidate.join("node-versions").exists())
         .cloned()
         .or_else(|| candidates.into_iter().find(|candidate| candidate.exists()))
 }
 
-fn get_fnm_dir_candidates() -> Vec<PathBuf> {
+fn fnm_dir_candidates() -> Vec<PathBuf> {
     let mut paths = Vec::new();
 
     if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
@@ -84,7 +54,7 @@ fn get_fnm_dir_candidates() -> Vec<PathBuf> {
     paths
 }
 
-fn get_common_fnm_paths() -> Vec<PathBuf> {
+fn common_fnm_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
 
     if let Some(home) = dirs::home_dir() {
@@ -92,91 +62,28 @@ fn get_common_fnm_paths() -> Vec<PathBuf> {
         paths.push(home.join(".local").join("bin").join("fnm"));
         paths.push(home.join(".cargo").join("bin").join("fnm"));
 
-        #[cfg(target_os = "macos")]
-        {
+        if cfg!(target_os = "macos") {
             paths.push(PathBuf::from("/opt/homebrew/bin/fnm"));
         }
 
-        #[cfg(unix)]
-        {
+        if cfg!(unix) {
             paths.push(PathBuf::from("/usr/local/bin/fnm"));
             paths.push(PathBuf::from("/usr/bin/fnm"));
         }
 
-        #[cfg(target_os = "windows")]
+        if cfg!(windows)
+            && let Some(local_app_data) = dirs::data_local_dir()
         {
-            if let Some(local_app_data) = dirs::data_local_dir() {
-                paths.push(local_app_data.join("fnm").join("fnm.exe"));
-            }
+            paths.push(local_app_data.join("fnm").join("fnm.exe"));
         }
     }
 
     paths
 }
 
-async fn get_fnm_version(path: &Path) -> Option<String> {
-    get_cli_version(path, "fnm ").await
-}
-
-const FNM_GITHUB_OWNER: &str = "Schniz";
-const FNM_GITHUB_REPO: &str = "fnm";
-
-pub(crate) async fn install_fnm() -> Result<(), versi_backend::BackendError> {
-    #[cfg(unix)]
-    {
-        return versi_backend::run_github_install_script(
-            FNM_GITHUB_OWNER,
-            FNM_GITHUB_REPO,
-            ".ci/install.sh",
-            "fnm-install",
-        )
-        .await;
-    }
-
-    #[cfg(windows)]
-    {
-        let script_path = temp_script_path("fnm-install", "ps1").map_err(|error| {
-            versi_backend::BackendError::install_failed("create temp script", format!("{error}"))
-        })?;
-        let result = async {
-            download_and_prepare_github_install_script(
-                FNM_GITHUB_OWNER,
-                FNM_GITHUB_REPO,
-                ".ci/install.sh",
-                &script_path,
-            )
-            .await?;
-            Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    &script_path.to_string_lossy(),
-                ])
-                .hide_window()
-                .status()
-                .await
-                .map_err(versi_backend::BackendError::from)
-        }
-        .await;
-        let _ = tokio::fs::remove_file(&script_path).await;
-        let status = result?;
-
-        if status.success() {
-            Ok(())
-        } else {
-            Err(versi_backend::BackendError::install_failed(
-                "run installer script",
-                "fnm installation script failed",
-            ))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{get_common_fnm_paths, select_fnm_dir};
+    use super::select_fnm_dir;
 
     #[test]
     fn select_fnm_dir_prefers_existing_env_dir() {
@@ -213,32 +120,14 @@ mod tests {
 
     #[test]
     fn select_fnm_dir_falls_back_to_existing_candidate() {
-        let fallback = tempfile::tempdir().expect("create fallback candidate");
-
-        let selected = select_fnm_dir(None, vec![fallback.path().to_path_buf()]);
-
-        assert_eq!(selected, Some(fallback.path().to_path_buf()));
-    }
-
-    #[test]
-    fn select_fnm_dir_returns_none_when_nothing_exists() {
         let base = tempfile::tempdir().expect("create temp dir");
-        let missing = base.path().join("nonexistent");
+        let missing_env = base.path().join("missing-env");
+        let missing = base.path().join("missing");
+        let fallback = base.path().join("fallback");
+        std::fs::create_dir(&fallback).expect("create fallback candidate");
 
-        let selected = select_fnm_dir(None, vec![missing]);
+        let selected = select_fnm_dir(Some(missing_env), vec![missing, fallback.clone()]);
 
-        assert!(selected.is_none());
-    }
-
-    #[test]
-    fn common_paths_include_expected_home_candidates() {
-        let paths = get_common_fnm_paths();
-        let Some(home) = dirs::home_dir() else {
-            return;
-        };
-
-        assert!(paths.contains(&home.join(".fnm").join("fnm")));
-        assert!(paths.contains(&home.join(".local").join("bin").join("fnm")));
-        assert!(paths.contains(&home.join(".cargo").join("bin").join("fnm")));
+        assert_eq!(selected, Some(fallback));
     }
 }

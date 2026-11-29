@@ -1,94 +1,52 @@
-use std::sync::{
-    Arc, Mutex, OnceLock,
-    atomic::{AtomicU64, Ordering},
-    mpsc,
-};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::settings::AppSettings;
 
-const SETTINGS_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
+use super::Versi;
 
-struct QueuedSettingsSave {
-    settings: AppSettings,
-    generation: u64,
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// The newest settings not yet written by a background save.
+static PENDING: Mutex<Option<AppSettings>> = Mutex::new(None);
+/// Held while writing; taken before reading `PENDING` so an older write never lands last.
+static WRITING: Mutex<()> = Mutex::new(());
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-struct SettingsSaveState {
-    generation: AtomicU64,
-    write_lock: Mutex<()>,
-}
-
-struct SettingsSaveCoordinator {
-    sender: mpsc::Sender<QueuedSettingsSave>,
-    state: Arc<SettingsSaveState>,
-}
-
-pub(super) fn enqueue_settings_save(settings: AppSettings) {
-    let coordinator = settings_save_coordinator();
-    let queued = QueuedSettingsSave {
-        settings,
-        generation: coordinator.state.generation.load(Ordering::Acquire),
-    };
-    let _ = coordinator.sender.send(queued);
-}
-
-pub(super) fn save_settings_sync(settings: &AppSettings) -> Result<(), std::io::Error> {
-    let coordinator = settings_save_coordinator();
-    let _guard = coordinator
-        .state
-        .write_lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let result = settings.save();
-    if result.is_ok() {
-        coordinator.state.generation.fetch_add(1, Ordering::AcqRel);
-    }
-    result
-}
-
-fn settings_save_coordinator() -> &'static SettingsSaveCoordinator {
-    static SETTINGS_SAVER: OnceLock<SettingsSaveCoordinator> = OnceLock::new();
-
-    SETTINGS_SAVER.get_or_init(|| {
-        let (sender, receiver) = mpsc::channel::<QueuedSettingsSave>();
-        let state = Arc::new(SettingsSaveState {
-            generation: AtomicU64::new(0),
-            write_lock: Mutex::new(()),
-        });
-        let worker_state = Arc::clone(&state);
-        std::thread::spawn(move || {
-            while let Ok(mut latest) = receiver.recv() {
-                loop {
-                    match receiver.recv_timeout(SETTINGS_SAVE_DEBOUNCE) {
-                        Ok(next) => latest = next,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            save_latest_if_current(&worker_state, &latest);
-                            break;
-                        }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            save_latest_if_current(&worker_state, &latest);
-                            return;
-                        }
-                    }
-                }
-            }
-        });
-        SettingsSaveCoordinator { sender, state }
-    })
-}
-
-fn save_latest_if_current(state: &SettingsSaveState, latest: &QueuedSettingsSave) {
-    let _guard = state
-        .write_lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-    if latest.generation != state.generation.load(Ordering::Acquire) {
+fn save(settings: &AppSettings) {
+    // Handler tests must never overwrite the developer's own settings file.
+    if cfg!(test) {
         return;
     }
-
-    if let Err(error) = latest.settings.save() {
+    if let Err(error) = settings.save() {
         log::error!("Failed to save settings: {error}");
+    }
+}
+
+impl Versi {
+    /// Saves the settings off the UI thread; rapid changes are written once.
+    pub(crate) fn save_settings_with_log(&self) {
+        let already_scheduled = lock(&PENDING).replace(self.settings.clone()).is_some();
+        if already_scheduled {
+            return;
+        }
+        std::thread::spawn(|| {
+            std::thread::sleep(SAVE_DEBOUNCE);
+            let _writing = lock(&WRITING);
+            let pending = lock(&PENDING).take();
+            if let Some(settings) = pending {
+                save(&settings);
+            }
+        });
+    }
+
+    /// Saves the settings before returning, superseding any background save.
+    pub(crate) fn save_settings_with_log_sync(&self) {
+        let _writing = lock(&WRITING);
+        *lock(&PENDING) = None;
+        save(&self.settings);
     }
 }

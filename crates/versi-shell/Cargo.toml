@@ -11,12 +11,6 @@ workspace = true
 versi-backend = { path = "../versi-backend" }
 versi-platform = { path = "../versi-platform" }
 tokio.workspace = true
-serde.workspace = true
-thiserror.workspace = true
 tempfile.workspace = true
 dirs.workspace = true
 which.workspace = true
-log.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

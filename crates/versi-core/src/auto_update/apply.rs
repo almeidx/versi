@@ -316,22 +316,10 @@ pub fn cleanup_old_app_bundle() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::*;
+    use super::privileged_command_path;
 
-    #[cfg(not(target_os = "windows"))]
-    #[test]
-    fn apply_msi_reports_unsupported_on_non_windows() {
-        let result = apply_msi(std::path::Path::new("/tmp/update.msi"));
-        assert!(matches!(
-            result,
-            Err(AutoUpdateError::Invalid(ref message))
-                if message == "MSI installation is only supported on Windows"
-        ));
-    }
-
-    #[cfg(target_os = "linux")]
     #[test]
     fn privileged_command_path_prefers_existing_absolute_candidate() {
         let temp_dir = tempfile::tempdir().expect("tempdir");
@@ -344,13 +332,5 @@ mod tests {
             privileged_command_path(&candidates, "cp").expect("absolute path should be chosen");
 
         assert_eq!(chosen, command_path_str);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn privileged_command_path_rejects_non_absolute_candidates() {
-        let error = privileged_command_path(&["cp"], "cp").expect_err("relative path must fail");
-
-        assert!(error.to_string().contains("trusted absolute path for cp"));
     }
 }

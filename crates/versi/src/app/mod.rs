@@ -1,12 +1,10 @@
 mod async_helpers;
 mod auto_update;
-mod bulk_operations;
 mod environment;
 mod init;
 mod onboarding;
 mod operations;
 mod platform;
-mod settings_io;
 mod settings_save;
 mod shell;
 mod tray_handlers;
@@ -15,6 +13,7 @@ mod versions;
 mod window;
 
 use std::collections::HashMap;
+#[cfg(test)]
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -25,37 +24,18 @@ use versi_backend::BackendProvider;
 use crate::backend_kind::BackendKind;
 use crate::message::Message;
 use crate::settings::{AppSettings, ThemeSetting, TrayBehavior};
-use crate::state::{AppState, MainViewKind};
+use crate::state::{AppState, Page};
 #[cfg(test)]
-use crate::state::{EnvironmentState, MainState, OnboardingState};
-use crate::theme::{dark_theme, light_theme};
+use crate::state::{MainState, OnboardingState};
 use crate::tray;
 use crate::views;
 #[cfg(test)]
 use versi_backend::BackendDetection;
-#[cfg(test)]
-use versi_platform::EnvironmentId;
 
 #[cfg(target_os = "linux")]
 const TICK_INTERVAL_FAST_MS: u64 = 100;
 const TICK_INTERVAL_DEFAULT_MS: u64 = 1000;
-
-fn should_dismiss_context_menu(message: &Message) -> bool {
-    !matches!(
-        message,
-        Message::NoOp
-            | Message::InitTray
-            | Message::Tick
-            | Message::AnimationTick
-            | Message::VersionListCursorMoved(_)
-            | Message::VersionRowHovered(_)
-            | Message::InstallProgress { .. }
-            | Message::WindowEvent(_)
-            | Message::SystemThemeChanged(_)
-            | Message::CloseContextMenu
-            | Message::ShowContextMenu { .. }
-    )
-}
+const HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[cfg(target_os = "macos")]
 fn cmd_pressed(modifiers: iced::keyboard::Modifiers) -> bool {
@@ -67,92 +47,40 @@ fn cmd_pressed(modifiers: iced::keyboard::Modifiers) -> bool {
     modifiers.control()
 }
 
+/// `captured` is whether a focused widget (the search field) already used the key press.
 fn map_key_press_to_message(
     key: &iced::keyboard::Key,
     modifiers: iced::keyboard::Modifiers,
-    status: iced::event::Status,
+    captured: bool,
 ) -> Option<Message> {
     use iced::keyboard::Key;
     use iced::keyboard::key::Named;
 
-    if *key == Key::Named(Named::Escape) {
-        return Some(Message::CloseModal);
-    }
-
-    let cmd = cmd_pressed(modifiers);
-
-    if cmd && let Key::Character(character) = key {
-        let lower = character.to_ascii_lowercase();
-        match lower.as_str() {
-            "k" => return Some(Message::FocusSearch),
-            "r" => return Some(Message::RefreshEnvironment),
-            "w" => return Some(Message::CloseWindow),
-            _ => {}
-        }
-
-        if character.as_str() == "," {
-            return Some(Message::NavigateToSettings);
-        }
-    }
-
-    if !cmd
-        && let Key::Character(character) = key
-        && character.as_str() == "?"
-    {
-        return Some(Message::ShowKeyboardShortcuts);
-    }
-
-    if status == iced::event::Status::Captured
-        && !cmd
-        && !modifiers.alt()
-        && let Key::Character(character) = key
-    {
-        let lower = character.to_ascii_lowercase();
-        match lower.as_str() {
-            "i" => return Some(Message::InstallHoveredVersionFromInput),
-            "d" => return Some(Message::SetDefaultHoveredVersionFromInput),
-            "u" => return Some(Message::UninstallHoveredVersionFromInput),
-            _ => {}
-        }
-    }
-
-    if status == iced::event::Status::Ignored
-        && !cmd
-        && !modifiers.alt()
-        && let Key::Character(character) = key
-    {
-        let lower = character.to_ascii_lowercase();
-        match lower.as_str() {
-            "i" => return Some(Message::InstallHoveredVersion),
-            "d" => return Some(Message::SetDefaultHoveredVersion),
-            "u" => return Some(Message::UninstallHoveredVersion),
-            _ => {}
-        }
-    }
-
-    if *key == Key::Named(Named::Tab) {
-        if cmd && modifiers.shift() {
-            return Some(Message::SelectPreviousEnvironment);
-        }
-        if cmd {
-            return Some(Message::SelectNextEnvironment);
-        }
-        if modifiers.shift() {
-            return Some(Message::SelectPreviousVersion);
-        }
-        return Some(Message::SelectNextVersion);
+    if cmd_pressed(modifiers) {
+        let Key::Character(character) = key else {
+            return None;
+        };
+        return match character.to_ascii_lowercase().as_str() {
+            "k" | "f" => Some(Message::FocusSearch),
+            "r" => Some(Message::RefreshEnvironment),
+            "u" => Some(Message::OpenUpdateAll),
+            "w" => Some(Message::CloseWindow),
+            "," => Some(Message::Navigate(Page::Settings)),
+            _ => None,
+        };
     }
 
     match key {
-        Key::Named(Named::ArrowUp) if status == iced::event::Status::Captured => {
-            Some(Message::SelectPreviousVersionFromInput)
-        }
-        Key::Named(Named::ArrowDown) if status == iced::event::Status::Captured => {
-            Some(Message::SelectNextVersionFromInput)
-        }
+        Key::Named(Named::Escape) => Some(Message::CloseModal),
         Key::Named(Named::ArrowUp) => Some(Message::SelectPreviousVersion),
         Key::Named(Named::ArrowDown) => Some(Message::SelectNextVersion),
+        // The search field submits Enter itself; text fields own Delete and typed characters.
+        _ if captured => None,
         Key::Named(Named::Enter) => Some(Message::ActivateSelectedVersion),
+        Key::Named(Named::Delete) => Some(Message::UninstallSelectedVersion),
+        Key::Character(character) if character.as_str() == "?" => {
+            Some(Message::ShowKeyboardShortcuts)
+        }
         _ => None,
     }
 }
@@ -162,7 +90,7 @@ fn keyboard_subscription() -> Subscription<Message> {
         if let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) =
             event
         {
-            map_key_press_to_message(&key, modifiers, status)
+            map_key_press_to_message(&key, modifiers, status == iced::event::Status::Captured)
         } else {
             None
         }
@@ -179,7 +107,6 @@ fn window_events_subscription() -> Subscription<Message> {
     })
 }
 
-#[allow(clippy::struct_excessive_bools)]
 pub struct Versi {
     pub(crate) state: AppState,
     pub(crate) settings: AppSettings,
@@ -187,9 +114,6 @@ pub struct Versi {
     pub(crate) pending_minimize: bool,
     pub(crate) pending_show: bool,
     pub(crate) window_visible: bool,
-    pub(crate) backend_path: PathBuf,
-    pub(crate) backend_in_path: bool,
-    pub(crate) backend_dir: Option<PathBuf>,
     pub(crate) window_size: Option<iced::Size>,
     pub(crate) window_position: Option<iced::Point>,
     pub(crate) http_client: reqwest::Client,
@@ -205,32 +129,25 @@ impl Versi {
             && tray::is_tray_active();
 
         let http_client = match reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(settings.http_timeout_secs))
+            .timeout(HTTP_TIMEOUT)
             .user_agent(versi_core::http::USER_AGENT)
             .build()
         {
             Ok(client) => client,
             Err(error) => {
                 log::error!(
-                    "Failed to build HTTP client with configured timeout ({}s): {error}. Falling back to default client settings.",
-                    settings.http_timeout_secs
+                    "Failed to build HTTP client: {error}. Falling back to default client settings."
                 );
                 reqwest::Client::new()
             }
         };
 
-        let fnm_provider: Arc<dyn BackendProvider> = Arc::new(versi_fnm::FnmProvider::new());
-        let nvm_provider: Arc<dyn BackendProvider> = Arc::new(versi_nvm::NvmProvider::new());
-        let volta_provider: Arc<dyn BackendProvider> =
-            Arc::new(versi_volta::VoltaProvider::new(http_client.clone()));
-        let asdf_provider: Arc<dyn BackendProvider> =
-            Arc::new(versi_asdf::AsdfProvider::new(http_client.clone()));
+        let fnm_provider: Arc<dyn BackendProvider> = Arc::new(versi_fnm::FnmProvider);
+        let nvm_provider: Arc<dyn BackendProvider> = Arc::new(versi_nvm::NvmProvider);
 
         let mut providers: HashMap<BackendKind, Arc<dyn BackendProvider>> = HashMap::new();
         providers.insert(BackendKind::Fnm, fnm_provider.clone());
-        providers.insert(BackendKind::Nvm, nvm_provider.clone());
-        providers.insert(BackendKind::Asdf, asdf_provider);
-        providers.insert(BackendKind::Volta, volta_provider);
+        providers.insert(BackendKind::Nvm, nvm_provider);
 
         let preferred = settings.preferred_backend.unwrap_or(BackendKind::DEFAULT);
         let active_provider = providers.get(&preferred).cloned().unwrap_or(fnm_provider);
@@ -242,9 +159,6 @@ impl Versi {
             pending_minimize: should_minimize,
             pending_show: false,
             window_visible: !should_minimize,
-            backend_path: PathBuf::from(active_provider.name()),
-            backend_in_path: false,
-            backend_dir: None,
             window_size: None,
             window_position: None,
             http_client,
@@ -265,7 +179,7 @@ impl Versi {
             AppState::Loading => "Versi".to_string(),
             AppState::Onboarding(_) => "Versi - Setup".to_string(),
             AppState::Main(state) => {
-                if let Some(v) = &state.active_environment().default_version {
+                if let Some(v) = &state.env.default_version {
                     format!("Versi - Node {v}")
                 } else {
                     "Versi".to_string()
@@ -276,62 +190,26 @@ impl Versi {
 
     pub fn view(&self) -> Element<'_, Message> {
         match &self.state {
-            AppState::Loading => views::loading::view(),
+            AppState::Loading => views::loading(),
             AppState::Onboarding(state) => {
-                let backend_name = state.selected_backend.unwrap_or(self.active_backend_kind());
-                views::onboarding::view(state, backend_name)
+                let backend = state.selected_backend.unwrap_or(self.active_backend_kind());
+                views::onboarding::view(state, backend)
             }
-            AppState::Main(state) => {
-                use iced::widget::{column, container};
-
-                let tab_row = views::main_view::tabs::environment_tabs_view(state);
-                let has_tabs = tab_row.is_some();
-
-                let inner = match state.view {
-                    MainViewKind::Versions => {
-                        views::main_view::view(state, &self.settings, has_tabs)
-                    }
-                    MainViewKind::Settings => views::settings_view::view(
-                        &state.settings_state,
-                        &self.settings,
-                        state,
-                        has_tabs,
-                        self.is_system_dark(),
-                    ),
-                    MainViewKind::About => views::about_view::view(state, has_tabs),
-                };
-
-                if let Some(tabs) = tab_row {
-                    let tabs_container = container(tabs).padding(
-                        iced::Padding::new(0.0)
-                            .top(12.0)
-                            .left(crate::theme::tokens::INSET_RIGHT)
-                            .right(crate::theme::tokens::INSET_RIGHT),
-                    );
-                    column![tabs_container, inner].spacing(0).into()
-                } else {
-                    inner
-                }
-            }
+            AppState::Main(state) => views::main(state, &self.settings),
         }
     }
 
     pub fn theme(&self) -> Theme {
-        match self.settings.theme {
-            ThemeSetting::System => {
-                if self.system_theme_mode == iced::theme::Mode::Dark {
-                    dark_theme()
-                } else {
-                    light_theme()
-                }
-            }
-            ThemeSetting::Light => light_theme(),
-            ThemeSetting::Dark => dark_theme(),
+        let dark = match self.settings.theme {
+            ThemeSetting::System => self.system_theme_mode == iced::theme::Mode::Dark,
+            ThemeSetting::Light => false,
+            ThemeSetting::Dark => true,
+        };
+        if dark {
+            crate::theme::dark()
+        } else {
+            crate::theme::light()
         }
-    }
-
-    pub fn is_system_dark(&self) -> bool {
-        self.system_theme_mode == iced::theme::Mode::Dark
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -437,56 +315,29 @@ impl Versi {
     }
 
     fn build_init_task(&self) -> Task<Message> {
-        let all_providers = self.all_providers();
-        let preferred = self.settings.preferred_backend;
-        let wsl_list_timeout = self.settings.wsl_list_timeout_secs;
-        let wsl_distro_timeout = self.settings.wsl_distro_timeout_secs;
         Task::perform(
-            init::initialize(
-                all_providers,
-                preferred,
-                wsl_list_timeout,
-                wsl_distro_timeout,
-            ),
+            init::initialize(self.all_providers(), self.settings.preferred_backend),
             |result| Message::Initialized(Box::new(result)),
         )
     }
 }
 
 #[cfg(test)]
-fn test_app_with_two_environments() -> Versi {
-    let fnm_provider: Arc<dyn BackendProvider> = Arc::new(versi_fnm::FnmProvider::new());
-    let nvm_provider: Arc<dyn BackendProvider> = Arc::new(versi_nvm::NvmProvider::new());
-    let asdf_provider: Arc<dyn BackendProvider> =
-        Arc::new(versi_asdf::AsdfProvider::new(reqwest::Client::new()));
-    let volta_provider: Arc<dyn BackendProvider> =
-        Arc::new(versi_volta::VoltaProvider::new(reqwest::Client::new()));
+fn test_app() -> Versi {
+    let fnm_provider: Arc<dyn BackendProvider> = Arc::new(versi_fnm::FnmProvider);
+    let nvm_provider: Arc<dyn BackendProvider> = Arc::new(versi_nvm::NvmProvider);
 
     let mut providers: HashMap<BackendKind, Arc<dyn BackendProvider>> = HashMap::new();
     providers.insert(BackendKind::Fnm, fnm_provider.clone());
-    providers.insert(BackendKind::Nvm, nvm_provider.clone());
-    providers.insert(BackendKind::Asdf, asdf_provider);
-    providers.insert(BackendKind::Volta, volta_provider);
+    providers.insert(BackendKind::Nvm, nvm_provider);
 
     let detection = BackendDetection {
-        found: true,
         path: Some(PathBuf::from("fnm")),
         version: None,
-        in_path: true,
         data_dir: None,
     };
     let backend = fnm_provider.create_manager(&detection);
-
-    let native = EnvironmentState::new(EnvironmentId::Native, BackendKind::Fnm, None);
-    let wsl = EnvironmentState::new(
-        EnvironmentId::Wsl {
-            distro: "Ubuntu".to_string(),
-            backend_path: "/home/user/.nvm/nvm.sh".to_string(),
-        },
-        BackendKind::Nvm,
-        None,
-    );
-    let main_state = MainState::new_with_environments(backend, vec![native, wsl], BackendKind::Fnm);
+    let main_state = MainState::new(backend, BackendKind::Fnm, detection);
 
     Versi {
         state: AppState::Main(Box::new(main_state)),
@@ -495,9 +346,6 @@ fn test_app_with_two_environments() -> Versi {
         pending_minimize: false,
         pending_show: false,
         window_visible: true,
-        backend_path: PathBuf::from("fnm"),
-        backend_in_path: true,
-        backend_dir: None,
         window_size: None,
         window_position: None,
         http_client: reqwest::Client::new(),
@@ -533,386 +381,62 @@ impl Versi {
 
 #[cfg(test)]
 mod tests {
-    use versi_backend::{InstalledVersion, NodeVersion, RemoteVersion};
-    use versi_platform::EnvironmentId;
+    use iced::keyboard::key::Named;
+    use iced::keyboard::{Key, Modifiers};
 
-    use super::{
-        map_key_press_to_message, should_dismiss_context_menu, test_app_with_two_environments,
-    };
-    use crate::backend_kind::BackendKind;
+    use super::{map_key_press_to_message, test_app};
     use crate::error::AppError;
     use crate::message::Message;
-    use crate::state::{MainViewKind, Modal, Operation};
-    use crate::tray::TrayMessage;
+    use crate::test_fixtures::installed;
 
     #[test]
-    fn context_menu_is_dismissed_for_unrelated_messages() {
-        assert!(should_dismiss_context_menu(&Message::NavigateToSettings));
-        assert!(should_dismiss_context_menu(&Message::SetDefault(
-            NodeVersion::new(20, 10, 0)
-        )));
-    }
-
-    #[test]
-    fn context_menu_stays_open_for_allowed_messages() {
-        assert!(!should_dismiss_context_menu(&Message::Tick));
-        assert!(!should_dismiss_context_menu(&Message::ShowContextMenu {
-            version: "20.10.0".to_string(),
-            is_installed: true,
-            is_default: false,
-        }));
-    }
-
-    #[test]
-    fn tab_shortcuts_navigate_versions() {
-        use iced::event::Status;
-        use iced::keyboard::Key;
-        use iced::keyboard::Modifiers;
-        use iced::keyboard::key::Named;
-
-        let message =
-            map_key_press_to_message(&Key::Named(Named::Tab), Modifiers::empty(), Status::Ignored);
-        assert!(matches!(message, Some(Message::SelectNextVersion)));
-
-        let mut modifiers = Modifiers::empty();
-        modifiers.insert(Modifiers::SHIFT);
-        let shifted = map_key_press_to_message(&Key::Named(Named::Tab), modifiers, Status::Ignored);
-        assert!(matches!(shifted, Some(Message::SelectPreviousVersion)));
-    }
-
-    #[test]
-    fn arrow_shortcuts_navigate_versions() {
-        use iced::event::Status;
-        use iced::keyboard::Key;
-        use iced::keyboard::Modifiers;
-        use iced::keyboard::key::Named;
-
-        let next = map_key_press_to_message(
-            &Key::Named(Named::ArrowDown),
-            Modifiers::empty(),
-            Status::Ignored,
-        );
-        let previous = map_key_press_to_message(
-            &Key::Named(Named::ArrowUp),
-            Modifiers::empty(),
-            Status::Ignored,
-        );
-        assert!(matches!(next, Some(Message::SelectNextVersion)));
-        assert!(matches!(previous, Some(Message::SelectPreviousVersion)));
-    }
-
-    #[test]
-    fn hovered_actions_map_when_status_ignored() {
-        use iced::event::Status;
-        use iced::keyboard::Key;
-        use iced::keyboard::Modifiers;
-
-        let install = map_key_press_to_message(
-            &Key::Character("i".into()),
-            Modifiers::empty(),
-            Status::Ignored,
-        );
-        let set_default = map_key_press_to_message(
-            &Key::Character("D".into()),
-            Modifiers::empty(),
-            Status::Ignored,
-        );
-        let uninstall = map_key_press_to_message(
-            &Key::Character("u".into()),
-            Modifiers::empty(),
-            Status::Ignored,
-        );
-
-        assert!(matches!(install, Some(Message::InstallHoveredVersion)));
-        assert!(matches!(
-            set_default,
-            Some(Message::SetDefaultHoveredVersion)
-        ));
-        assert!(matches!(uninstall, Some(Message::UninstallHoveredVersion)));
-    }
-
-    #[test]
-    fn hovered_actions_from_input_map_when_event_is_captured() {
-        use iced::event::Status;
-        use iced::keyboard::Key;
-        use iced::keyboard::Modifiers;
-
-        let install = map_key_press_to_message(
-            &Key::Character("i".into()),
-            Modifiers::empty(),
-            Status::Captured,
-        );
-        let set_default = map_key_press_to_message(
-            &Key::Character("d".into()),
-            Modifiers::empty(),
-            Status::Captured,
-        );
-        let uninstall = map_key_press_to_message(
-            &Key::Character("u".into()),
-            Modifiers::empty(),
-            Status::Captured,
-        );
+    fn keys_typed_into_the_search_field_do_not_trigger_list_actions() {
+        let none = Modifiers::empty();
+        for key in [
+            Key::Named(Named::Enter),
+            Key::Named(Named::Delete),
+            Key::Character("?".into()),
+        ] {
+            assert!(map_key_press_to_message(&key, none, false).is_some());
+            assert!(map_key_press_to_message(&key, none, true).is_none());
+        }
 
         assert!(matches!(
-            install,
-            Some(Message::InstallHoveredVersionFromInput)
+            map_key_press_to_message(&Key::Named(Named::ArrowDown), none, true),
+            Some(Message::SelectNextVersion)
         ));
         assert!(matches!(
-            set_default,
-            Some(Message::SetDefaultHoveredVersionFromInput)
-        ));
-        assert!(matches!(
-            uninstall,
-            Some(Message::UninstallHoveredVersionFromInput)
+            map_key_press_to_message(&Key::Named(Named::Escape), none, true),
+            Some(Message::CloseModal)
         ));
     }
 
     #[test]
-    fn command_hovered_actions_do_not_shadow_other_shortcuts() {
-        use iced::event::Status;
-        use iced::keyboard::Key;
-        use iced::keyboard::Modifiers;
+    fn stale_installed_versions_response_is_ignored() {
+        let mut app = test_app();
+        let (stale_seq, _) = app.main_state_mut().env.prepare_load();
+        let (current_seq, _) = app.main_state_mut().env.prepare_load();
 
-        let mut modifiers = Modifiers::empty();
-        #[cfg(target_os = "macos")]
-        modifiers.insert(Modifiers::LOGO);
-        #[cfg(not(target_os = "macos"))]
-        modifiers.insert(Modifiers::CTRL);
-
-        let install =
-            map_key_press_to_message(&Key::Character("i".into()), modifiers, Status::Captured);
-        let set_default =
-            map_key_press_to_message(&Key::Character("d".into()), modifiers, Status::Captured);
-        let uninstall =
-            map_key_press_to_message(&Key::Character("u".into()), modifiers, Status::Captured);
-
-        assert!(install.is_none());
-        assert!(set_default.is_none());
-        assert!(uninstall.is_none());
-    }
-
-    #[test]
-    fn arrow_shortcuts_from_captured_state_blur_search_path() {
-        use iced::event::Status;
-        use iced::keyboard::Key;
-        use iced::keyboard::Modifiers;
-        use iced::keyboard::key::Named;
-
-        let next = map_key_press_to_message(
-            &Key::Named(Named::ArrowDown),
-            Modifiers::empty(),
-            Status::Captured,
-        );
-        let previous = map_key_press_to_message(
-            &Key::Named(Named::ArrowUp),
-            Modifiers::empty(),
-            Status::Captured,
-        );
-
-        assert!(matches!(next, Some(Message::SelectNextVersionFromInput)));
-        assert!(matches!(
-            previous,
-            Some(Message::SelectPreviousVersionFromInput)
-        ));
-    }
-
-    #[test]
-    fn environment_switch_updates_active_backend_kind_and_provider() {
-        let mut app = test_app_with_two_environments();
-
-        let _ = app.handle_environment_selected(1);
-
-        let state = app.main_state();
-        assert_eq!(state.active_environment_idx, 1);
-        assert_eq!(state.backend_name, BackendKind::Nvm);
-        assert_eq!(app.provider.name(), BackendKind::Nvm.as_str());
-    }
-
-    #[test]
-    fn tray_set_default_switches_environment_before_queueing_operation() {
-        let mut app = test_app_with_two_environments();
-        let target_env_id = app.main_state().environments[1].id.clone();
-
-        let _ = app.handle_tray_event(TrayMessage::SetDefault {
-            env_id: target_env_id,
-            version: "20.11.0".to_string(),
+        let _ = app.update(Message::EnvironmentLoaded {
+            request_seq: stale_seq,
+            result: Ok(vec![installed("v20.11.0", true)]),
         });
+        assert!(app.main_state().env.installed_versions.is_empty());
+        assert!(app.main_state().env.loading);
 
-        let state = app.main_state();
-        assert_eq!(state.active_environment_idx, 1);
-        assert_eq!(state.backend_name, BackendKind::Nvm);
-        assert_eq!(app.provider.name(), BackendKind::Nvm.as_str());
-        assert!(matches!(
-            state.operation_queue.exclusive_op,
-            Some(Operation::SetDefault { version }) if version == NodeVersion::new(20, 11, 0)
-        ));
-    }
+        let _ = app.update(Message::EnvironmentLoaded {
+            request_seq: current_seq,
+            result: Err(AppError::environment_load_failed("boom")),
+        });
+        assert!(app.main_state().env.error.is_some());
+        assert!(!app.main_state().env.loading);
 
-    #[test]
-    fn environment_load_failure_sets_error_on_target_environment() {
-        let mut app = test_app_with_two_environments();
-        let target_env = EnvironmentId::Wsl {
-            distro: "Ubuntu".to_string(),
-            backend_path: "/home/user/.nvm/nvm.sh".to_string(),
-        };
-
-        let _ = app.handle_environment_loaded(
-            &target_env,
-            0,
-            Err(AppError::environment_load_failed("backend unavailable")),
-        );
-
-        let state = app.main_state();
-
-        let failed_env = state
-            .environments
-            .iter()
-            .find(|env| env.id == target_env)
-            .expect("expected target environment");
-        assert!(!failed_env.loading);
-        assert_eq!(
-            failed_env.error,
-            Some(AppError::environment_load_failed("backend unavailable"))
-        );
-
-        let native_env = state
-            .environments
-            .iter()
-            .find(|env| env.id == EnvironmentId::Native)
-            .expect("expected native environment");
-        assert!(native_env.error.is_none());
-    }
-
-    #[test]
-    fn environment_load_success_clears_previous_error() {
-        let mut app = test_app_with_two_environments();
-        let target_env = EnvironmentId::Native;
-
-        let _ = app.handle_environment_loaded(
-            &target_env,
-            0,
-            Err(AppError::environment_load_failed("timed out")),
-        );
-        let _ = app.handle_environment_loaded(
-            &target_env,
-            0,
-            Ok(vec![InstalledVersion {
-                version: NodeVersion::new(20, 11, 0),
-                is_default: true,
-                lts_codename: None,
-                disk_size: None,
-            }]),
-        );
-
-        let state = app.main_state();
-        let env = state
-            .environments
-            .iter()
-            .find(|env| env.id == target_env)
-            .expect("expected native environment");
-        assert!(!env.loading);
-        assert!(env.error.is_none());
-        assert_eq!(env.default_version, Some(NodeVersion::new(20, 11, 0)));
-        assert!(env.installed_set.contains(&NodeVersion::new(20, 11, 0)));
-    }
-
-    #[test]
-    fn stale_environment_load_response_is_ignored() {
-        let mut app = test_app_with_two_environments();
-        let target_env = EnvironmentId::Native;
-
-        let env = app
-            .main_state_mut()
-            .environments
-            .iter_mut()
-            .find(|env| env.id == target_env)
-            .expect("expected native environment");
-        env.loading = true;
-        env.load_request_seq = 2;
-
-        let _ = app.handle_environment_loaded(
-            &target_env,
-            1,
-            Ok(vec![InstalledVersion {
-                version: NodeVersion::new(20, 11, 0),
-                is_default: true,
-                lts_codename: None,
-                disk_size: None,
-            }]),
-        );
-
-        let state = app.main_state();
-        let env = state
-            .environments
-            .iter()
-            .find(|env| env.id == EnvironmentId::Native)
-            .expect("expected native environment");
-        assert!(env.loading);
-        assert!(env.installed_versions.is_empty());
-        assert!(env.default_version.is_none());
-    }
-
-    #[test]
-    fn stale_remote_versions_response_is_ignored() {
-        let mut app = test_app_with_two_environments();
-
-        app.main_state_mut().available_versions.loading = true;
-        app.main_state_mut().available_versions.remote.request_seq = 2;
-
-        app.handle_remote_versions_fetched(
-            1,
-            Ok(vec![RemoteVersion {
-                version: NodeVersion::new(22, 1, 0),
-                lts_codename: None,
-                is_latest: true,
-            }]),
-        );
-
-        let state = app.main_state();
-        assert!(state.available_versions.loading);
-        assert!(state.available_versions.versions.is_empty());
-    }
-
-    #[test]
-    fn update_routes_navigation_messages() {
-        let mut app = test_app_with_two_environments();
-
-        let _ = app.update(Message::SearchChanged("20".to_string()));
-
-        let state = app.main_state();
-        assert_eq!(state.search_query, "20");
-    }
-
-    #[test]
-    fn update_routes_operation_messages() {
-        let mut app = test_app_with_two_environments();
-        app.main_state_mut().modal = Some(Modal::KeyboardShortcuts);
-
-        let _ = app.update(Message::CancelBulkOperation);
-
-        let state = app.main_state();
-        assert!(state.modal.is_none());
-    }
-
-    #[test]
-    fn update_routes_settings_messages() {
-        let mut app = test_app_with_two_environments();
-        app.main_state_mut().view = MainViewKind::Versions;
-
-        let _ = app.update(Message::NavigateToAbout);
-
-        let state = app.main_state();
-        assert_eq!(state.view, MainViewKind::About);
-    }
-
-    #[test]
-    fn update_routes_system_messages() {
-        let mut app = test_app_with_two_environments();
-        let point = iced::Point::new(12.0, 34.0);
-
-        let _ = app.update(Message::VersionListCursorMoved(point));
-
-        let state = app.main_state();
-        assert_eq!(state.cursor_position, point);
+        let (retry_seq, _) = app.main_state_mut().env.prepare_load();
+        let _ = app.update(Message::EnvironmentLoaded {
+            request_seq: retry_seq,
+            result: Ok(vec![installed("v20.11.0", true)]),
+        });
+        assert!(app.main_state().env.error.is_none());
+        assert_eq!(app.main_state().env.installed_versions.len(), 1);
     }
 }

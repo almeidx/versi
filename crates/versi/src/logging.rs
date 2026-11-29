@@ -1,74 +1,43 @@
-#[cfg(debug_assertions)]
-use simplelog::{ColorChoice, TermLogger, TerminalMode};
-use simplelog::{CombinedLogger, ConfigBuilder, LevelFilter, WriteLogger};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+
+use simplelog::{CombinedLogger, ConfigBuilder, LevelFilter, SharedLogger, WriteLogger};
 use versi_platform::AppPaths;
 
-struct ResilientFileWriter {
+const MAX_LOG_SIZE: u64 = 5 * 1024 * 1024;
+
+/// Log file that is recreated if it is deleted while the app runs.
+struct LogFile {
     path: PathBuf,
-    file: Mutex<Option<File>>,
+    file: File,
 }
 
-impl ResilientFileWriter {
-    fn new(path: PathBuf) -> io::Result<Self> {
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        Ok(Self {
-            path,
-            file: Mutex::new(Some(file)),
-        })
+impl LogFile {
+    fn open(path: PathBuf) -> io::Result<Self> {
+        let file = Self::open_append(&path)?;
+        Ok(Self { path, file })
     }
 
-    fn ensure_file(&self) -> io::Result<()> {
-        let mut guard = self
-            .file
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        if !self.path.exists() {
-            if let Some(parent) = self.path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)?;
-            *guard = Some(file);
-        }
-
-        Ok(())
+    fn open_append(path: &Path) -> io::Result<File> {
+        File::options().create(true).append(true).open(path)
     }
 }
 
-impl Write for ResilientFileWriter {
+impl Write for LogFile {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.ensure_file()?;
-        let mut guard = self
-            .file
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(ref mut file) = *guard {
-            file.write(buf)
-        } else {
-            Err(io::Error::other("File not available"))
+        if !self.path.exists() {
+            self.file = Self::open_append(&self.path)?;
         }
+        self.file.write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        let mut guard = self
-            .file
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(ref mut file) = *guard {
-            file.flush()
-        } else {
-            Ok(())
-        }
+        self.file.flush()
     }
 }
 
+/// Drops the older half of an oversized log, cutting at a line boundary.
 fn trim_log_file_if_oversized(log_path: &Path, max_log_size: u64) {
     if let Ok(metadata) = std::fs::metadata(log_path)
         && metadata.len() > max_log_size
@@ -83,112 +52,79 @@ fn trim_log_file_if_oversized(log_path: &Path, max_log_size: u64) {
     }
 }
 
-pub fn init_logging(debug_enabled: bool, max_log_size: u64) {
+pub fn init_logging(debug_enabled: bool) {
     let Ok(paths) = AppPaths::new() else {
         return;
     };
     let _ = paths.ensure_dirs();
     let log_path = paths.log_file();
 
-    trim_log_file_if_oversized(&log_path, max_log_size);
+    trim_log_file_if_oversized(&log_path, MAX_LOG_SIZE);
 
     let config = ConfigBuilder::new()
         .set_time_format_rfc3339()
         .add_filter_allow_str("versi")
         .build();
 
-    let file_logger = ResilientFileWriter::new(log_path.clone())
-        .ok()
-        .map(|writer| WriteLogger::new(LevelFilter::Debug, config.clone(), writer));
-
+    let mut loggers: Vec<Box<dyn SharedLogger>> = Vec::new();
     #[cfg(debug_assertions)]
-    {
-        let term_logger = TermLogger::new(
-            LevelFilter::Debug,
-            config,
-            TerminalMode::Mixed,
-            ColorChoice::Auto,
-        );
-
-        if let Some(file_logger) = file_logger {
-            let _ = CombinedLogger::init(vec![term_logger, file_logger]);
-        } else {
-            let _ = CombinedLogger::init(vec![term_logger]);
-        }
+    loggers.push(simplelog::TermLogger::new(
+        LevelFilter::Debug,
+        config.clone(),
+        simplelog::TerminalMode::Mixed,
+        simplelog::ColorChoice::Auto,
+    ));
+    if let Ok(file) = LogFile::open(log_path.clone()) {
+        loggers.push(WriteLogger::new(LevelFilter::Debug, config, file));
     }
-
-    #[cfg(not(debug_assertions))]
-    {
-        if let Some(file_logger) = file_logger {
-            let _ = CombinedLogger::init(vec![file_logger]);
-        }
-    }
+    let _ = CombinedLogger::init(loggers);
 
     set_logging_enabled(debug_enabled);
 
-    if debug_enabled {
-        log::info!(
-            "Debug logging initialized, log file: {}",
-            log_path.display()
-        );
-    }
+    log::info!(
+        "Debug logging initialized, log file: {}",
+        log_path.display()
+    );
 }
 
 pub fn set_logging_enabled(enabled: bool) {
-    if enabled {
-        log::set_max_level(log::LevelFilter::Debug);
+    log::set_max_level(if enabled {
+        LevelFilter::Debug
     } else {
-        log::set_max_level(log::LevelFilter::Off);
-    }
+        LevelFilter::Off
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
 
-    use super::{ResilientFileWriter, set_logging_enabled, trim_log_file_if_oversized};
+    use super::{LogFile, trim_log_file_if_oversized};
 
     #[test]
-    fn resilient_writer_recreates_missing_file_on_write() {
-        let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
-        let log_path = temp_dir.path().join("versi.log");
-        let mut writer =
-            ResilientFileWriter::new(log_path.clone()).expect("writer should open log file");
+    fn log_file_is_recreated_after_deletion() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let log_path = temp_dir.path().join("debug.log");
+        let mut log_file = LogFile::open(log_path.clone()).unwrap();
 
-        writer
-            .write_all(b"first line\n")
-            .expect("initial write should succeed");
-        std::fs::remove_file(&log_path).expect("log file should be removable");
-        writer
-            .write_all(b"second line\n")
-            .expect("writer should recreate file after deletion");
+        log_file.write_all(b"first line\n").unwrap();
+        std::fs::remove_file(&log_path).unwrap();
+        log_file.write_all(b"second line\n").unwrap();
 
-        let contents =
-            std::fs::read_to_string(&log_path).expect("recreated file should be readable");
-        assert_eq!(contents, "second line\n");
+        assert_eq!(std::fs::read_to_string(&log_path).unwrap(), "second line\n");
     }
 
     #[test]
-    fn trim_log_file_keeps_recent_half() {
-        let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
+    fn oversized_log_keeps_only_whole_recent_lines() {
+        let temp_dir = tempfile::tempdir().unwrap();
         let log_path = temp_dir.path().join("debug.log");
-        let original = "line-1\nline-2\nline-3\nline-4\nline-5\n";
-        std::fs::write(&log_path, original).expect("test log file should be written");
+        std::fs::write(&log_path, "line-1\nline-2\nline-3\nline-4\nline-5\n").unwrap();
 
         trim_log_file_if_oversized(&log_path, 10);
 
-        let trimmed =
-            std::fs::read_to_string(&log_path).expect("trimmed log file should be readable");
-        assert!(trimmed.starts_with("line-4\n") || trimmed.starts_with("line-3\n"));
-        assert!(!trimmed.contains("line-1"));
-    }
-
-    #[test]
-    fn set_logging_enabled_updates_global_level() {
-        set_logging_enabled(true);
-        assert_eq!(log::max_level(), log::LevelFilter::Debug);
-
-        set_logging_enabled(false);
-        assert_eq!(log::max_level(), log::LevelFilter::Off);
+        assert_eq!(
+            std::fs::read_to_string(&log_path).unwrap(),
+            "line-4\nline-5\n"
+        );
     }
 }

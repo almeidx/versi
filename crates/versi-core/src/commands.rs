@@ -1,3 +1,39 @@
+use std::path::Path;
+
+use tokio::process::Command;
+use versi_platform::HideWindow;
+
+/// Runs `<path> --version`, strips `prefix`, and returns the version string.
+pub async fn get_cli_version(path: &Path, prefix: &str) -> Option<String> {
+    let output = Command::new(path)
+        .arg("--version")
+        .hide_window()
+        .output()
+        .await
+        .inspect_err(|e| {
+            log::debug!(
+                "Failed to run {} --version at {}: {e}",
+                prefix.trim(),
+                path.display()
+            );
+        })
+        .ok()?;
+
+    if !output.status.success() {
+        log::debug!(
+            "{} --version exited with {:?} at {}",
+            prefix.trim(),
+            output.status.code(),
+            path.display()
+        );
+        return None;
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout.trim();
+    Some(stdout.strip_prefix(prefix).unwrap_or(stdout).to_string())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InstallerAttempt {
     pub label: &'static str,
@@ -22,9 +58,6 @@ pub enum InstallerAttemptError {
 pub async fn run_installer_attempt(
     attempt: &InstallerAttempt,
 ) -> Result<(), InstallerAttemptError> {
-    use tokio::process::Command;
-    use versi_platform::HideWindow;
-
     let status = Command::new(attempt.program)
         .args(attempt.args)
         .hide_window()

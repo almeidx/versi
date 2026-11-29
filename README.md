@@ -2,20 +2,22 @@
 
 Versi is a native desktop app for managing Node.js versions.
 
-It currently supports multiple backends (`fnm`, `nvm`, `asdf`, and `volta`) through a backend-agnostic architecture, so backend-specific behavior is isolated from the GUI and platform layers.
+It drives a version manager installed on your system (`fnm` or `nvm`); backend-specific behavior is isolated from the GUI and platform layers.
 
 ![Versi screenshot](assets/screenshot.png)
 
 ## Features
 
-- Manage installed Node.js versions with install, uninstall, set-default, and use actions
-- Backend selection and detection during onboarding (`fnm`, `nvm`, `asdf`, and `volta`)
-- Bulk operations: update majors, remove EOL versions, keep only latest per major
+- Installed versions grouped by release line (Node 24, Node 22, ...) with life-cycle status, release dates and known vulnerabilities
+- One-click install of any supported release line that is not installed yet
+- Update All: install the newest release of every installed major; the default version follows, and replaced versions can be removed in the same step
+- Clean Up: remove everything but the newest version of each major, and/or end-of-life versions; the default version is always kept
+- Per-major actions: update, remove older versions, remove all
+- Search across all Node.js releases by version prefix, LTS codename, `lts` or `latest`
+- Backend selection and detection during onboarding (`fnm` and `nvm`)
 - Shell integration setup and verification
-- Environment-aware management (native + WSL on Windows)
-- Search, filtering, and grouped version lists
-- Light/dark theme support with system preference integration
-- System tray support with quick actions
+- Light/dark theme with system preference integration
+- System tray with quick actions
 - In-app update checks and platform-specific self-update flow
 
 ## Installation
@@ -83,7 +85,7 @@ Manual install:
   sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev
   ```
 
-You do not need `fnm`/`nvm`/`asdf`/`volta` installed to build. At runtime, Versi will detect configured backends and guide setup via onboarding.
+You do not need `fnm` or `nvm` installed to build. At runtime, Versi will detect configured backends and guide setup via onboarding.
 
 ### Build Steps
 
@@ -99,13 +101,14 @@ Binary output:
 
 ## Usage
 
-1. First launch: select a backend and complete setup if needed.
-2. Main view: browse installed versions grouped by major.
-3. Install: use the install flow to fetch available versions.
-4. Set default / use: set shell default or activate a version.
-5. Uninstall: remove versions with confirmation for destructive actions.
-6. Bulk actions: update majors or clean old/EOL versions.
-7. Settings: theme, shell integration, launch options, logging.
+1. First launch: pick a version manager and complete setup if needed.
+2. Versions: installed versions are listed per major; supported majors without an install are listed under "Available" with an Install button.
+3. Update: use "Update to ..." on a release line, or "Update All" in the toolbar.
+4. Set default: choose the version new shells use.
+5. Clean up: "Clean Up..." in the toolbar, or right-click a release line for per-major removal.
+6. Search: type a version (`22`, `v22.11`), a codename (`jod`), `lts` or `latest` to install any release.
+7. Keyboard: press `?` for the list of shortcuts.
+8. Settings: appearance, tray, shell integration, updates, logging.
 
 ## Development
 
@@ -132,7 +135,7 @@ For contributor and agent-facing details, see [AGENTS.md](AGENTS.md).
 
 ## Runtime Requirements
 
-- At least one backend available (`fnm`, `nvm`, `asdf`, or `volta`) for version management
+- At least one backend available (`fnm` or `nvm`) for version management
 - Shell integration configured for full command-line behavior
 
 ## Contributing
@@ -150,6 +153,4 @@ GNU General Public License v3.0. See [LICENSE](LICENSE).
 
 - [fnm](https://github.com/Schniz/fnm)
 - [nvm](https://github.com/nvm-sh/nvm)
-- [Volta](https://github.com/volta-cli/volta)
-- [asdf](https://github.com/asdf-vm/asdf)
 - [Iced](https://iced.rs/)

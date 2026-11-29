@@ -1,19 +1,19 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::path::Path;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
-use tempfile::tempdir;
-use versi_backend::{BackendError, VersionManager, write_mock_executable};
+use tempfile::{TempDir, tempdir};
+use tokio::sync::mpsc;
+use versi_backend::{BackendError, VersionManager};
 use versi_fnm::FnmBackend;
 
-fn mock_fnm_script(log_path: &Path) -> String {
-    let log_path = log_path.display();
-    format!(
-        r#"#!/usr/bin/env bash
+const MOCK_FNM: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
-log_file="{log_path}"
-cmd="${{1:-}}"
+log_file="$(dirname "$0")/fnm.log"
+cmd="${1:-}"
 case "$cmd" in
   list)
     cat <<'OUT'
@@ -23,23 +23,13 @@ case "$cmd" in
 OUT
     ;;
   list-remote)
-    if [[ "${{2:-}}" == "--lts" ]]; then
-      cat <<'OUT'
-v20.11.1 (Iron)
-v18.20.4 (Hydrogen)
-OUT
-    else
-      cat <<'OUT'
+    cat <<'OUT'
 v22.1.0
 v20.11.1 (Iron)
 OUT
-    fi
-    ;;
-  current)
-    echo "v20.11.0"
     ;;
   install)
-    version="${{2:-}}"
+    version="${2:-}"
     if [[ "$version" == "fail" ]]; then
       echo "install failed intentionally" >&2
       exit 17
@@ -47,32 +37,46 @@ OUT
     echo "install $version" >> "$log_file"
     ;;
   uninstall)
-    echo "uninstall ${{2:-}}" >> "$log_file"
+    echo "uninstall ${2:-}" >> "$log_file"
     ;;
   default)
-    echo "default ${{2:-}}" >> "$log_file"
-    ;;
-  use)
-    echo "use ${{2:-}}" >> "$log_file"
+    echo "default ${2:-}" >> "$log_file"
     ;;
   *)
     echo "unknown command: $*" >&2
     exit 1
     ;;
 esac
-"#
-    )
+"#;
+
+fn write_executable(path: &Path, content: &str) {
+    let mut file = fs::File::create(path).expect("create mock executable");
+    file.write_all(content.as_bytes())
+        .expect("write mock executable");
+    file.sync_all().expect("sync mock executable");
+    drop(file);
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+        .expect("set mock executable permissions");
+    // Sync the parent directory so the file entry and metadata are fully
+    // visible to subsequent exec calls, avoiding ETXTBSY on CI.
+    if let Some(dir) = path.parent().and_then(|parent| fs::File::open(parent).ok()) {
+        let _ = dir.sync_all();
+    }
+}
+
+/// A backend driving the mock `fnm`, plus the log its commands append to.
+fn mock_backend() -> (TempDir, FnmBackend, PathBuf) {
+    let temp_dir = tempdir().expect("create temp dir");
+    let fnm_path = temp_dir.path().join("fnm");
+    let log_path = temp_dir.path().join("fnm.log");
+    write_executable(&fnm_path, MOCK_FNM);
+
+    (temp_dir, FnmBackend::new(fnm_path, None), log_path)
 }
 
 #[tokio::test]
 async fn fnm_backend_executes_mock_commands_and_parses_output() {
-    let temp_dir = tempdir().expect("create temp dir");
-    let fnm_path = temp_dir.path().join("fnm");
-    let log_path = temp_dir.path().join("fnm.log");
-
-    write_mock_executable!(&fnm_path, &mock_fnm_script(&log_path));
-
-    let backend = FnmBackend::new(fnm_path, Some("test".to_string()), None);
+    let (_temp_dir, backend, log_path) = mock_backend();
 
     let installed = backend.list_installed().await.expect("list installed");
     assert_eq!(installed.len(), 2);
@@ -85,44 +89,32 @@ async fn fnm_backend_executes_mock_commands_and_parses_output() {
     assert_eq!(remote[0].version.to_string(), "v22.1.0");
     assert_eq!(remote[1].lts_codename.as_deref(), Some("Iron"));
 
-    let lts = backend.list_remote_lts().await.expect("list remote lts");
-    assert_eq!(lts.len(), 2);
-    assert_eq!(lts[0].lts_codename.as_deref(), Some("Iron"));
-    assert_eq!(lts[1].lts_codename.as_deref(), Some("Hydrogen"));
-
-    let current = backend.current_version().await.expect("current version");
-    assert_eq!(
-        current.expect("current version should exist").to_string(),
-        "v20.11.0"
-    );
-
-    backend.install("v20.11.1").await.expect("install");
+    let (progress_tx, _progress_rx) = mpsc::channel(8);
+    backend
+        .install("v20.11.1", progress_tx)
+        .await
+        .expect("install");
     backend.uninstall("v18.19.1").await.expect("uninstall");
     backend.set_default("v20.11.1").await.expect("set default");
-    backend.use_version("v20.11.1").await.expect("use version");
 
     let log = fs::read_to_string(log_path).expect("read command log");
-    assert!(log.contains("install v20.11.1"));
-    assert!(log.contains("uninstall v18.19.1"));
-    assert!(log.contains("default v20.11.1"));
-    assert!(log.contains("use v20.11.1"));
+    assert_eq!(
+        log,
+        "install v20.11.1\nuninstall v18.19.1\ndefault v20.11.1\n"
+    );
 }
 
 #[tokio::test]
 async fn fnm_backend_surfaces_command_failures() {
-    let temp_dir = tempdir().expect("create temp dir");
-    let fnm_path = temp_dir.path().join("fnm");
-    let log_path = temp_dir.path().join("fnm.log");
-    write_mock_executable!(&fnm_path, &mock_fnm_script(&log_path));
+    let (_temp_dir, backend, _log_path) = mock_backend();
 
-    let backend = FnmBackend::new(fnm_path, Some("test".to_string()), None);
-    let result = backend.install("fail").await;
+    let (progress_tx, _progress_rx) = mpsc::channel(8);
+    let result = backend.install("fail", progress_tx).await;
 
-    match &result {
-        Err(BackendError::CommandFailed { stderr })
-            if stderr.contains("install failed intentionally") => {}
-        other => panic!(
-            "expected Err(CommandFailed) containing 'install failed intentionally', got: {other:?}"
-        ),
-    }
+    assert_eq!(
+        result,
+        Err(BackendError::CommandFailed {
+            stderr: "install failed intentionally".to_string()
+        })
+    );
 }

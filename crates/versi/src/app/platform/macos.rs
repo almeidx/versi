@@ -1,4 +1,5 @@
-use super::LaunchAtLoginError;
+use std::io;
+use std::path::Path;
 
 pub(crate) fn set_update_badge(visible: bool) {
     use objc2::MainThreadMarker;
@@ -37,44 +38,30 @@ pub(crate) fn is_wayland() -> bool {
     false
 }
 
-pub(crate) fn set_launch_at_login(enable: bool) -> Result<(), LaunchAtLoginError> {
-    use std::fs;
-    use std::path::Path;
-
-    let home = dirs::home_dir().ok_or(LaunchAtLoginError::HomeDirectoryUnavailable)?;
-    let plist_path = home
-        .join("Library/LaunchAgents")
-        .join(versi_platform::LAUNCHAGENT_PLIST_FILENAME);
+pub(crate) fn set_launch_at_login(enable: bool) -> io::Result<()> {
+    let agents_dir = dirs::home_dir()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home directory"))?
+        .join("Library/LaunchAgents");
+    let plist_path = agents_dir.join(versi_platform::LAUNCHAGENT_PLIST_FILENAME);
 
     if !enable {
-        if plist_path.exists() {
-            fs::remove_file(&plist_path)
-                .map_err(|error| LaunchAtLoginError::io("failed to remove launch agent", error))?;
-        }
-        return Ok(());
+        return match std::fs::remove_file(&plist_path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
     }
 
-    let exe = std::env::current_exe()
-        .map_err(|error| LaunchAtLoginError::io("failed to resolve current executable", error))?;
+    let exe = std::env::current_exe()?;
+    let bundle_root = exe
+        .ancestors()
+        .find(|ancestor| ancestor.extension().is_some_and(|ext| ext == "app"));
 
-    let bundle_root = exe.ancestors().find(|ancestor| {
-        ancestor.file_name().and_then(|n| Path::new(n).extension()) == Some("app".as_ref())
-    });
-
-    let (program_arg, extra_arg) = if let Some(bundle_path) = bundle_root {
-        let escaped = escape_xml(&bundle_path.to_string_lossy());
-        (
-            "open".to_string(),
-            format!("<string>-a</string>\n    <string>{escaped}</string>"),
-        )
-    } else {
-        (escape_xml(&exe.to_string_lossy()), String::new())
-    };
-
-    let extra_line = if extra_arg.is_empty() {
-        String::new()
-    } else {
-        format!("\n    {extra_arg}")
+    let arguments = match bundle_root {
+        Some(bundle) => format!(
+            "<string>open</string>\n    <string>-a</string>\n    <string>{}</string>",
+            escape_xml(&bundle.to_string_lossy())
+        ),
+        None => format!("<string>{}</string>", escape_xml(&exe.to_string_lossy())),
     };
 
     let app_id = versi_platform::APP_ID;
@@ -87,7 +74,7 @@ pub(crate) fn set_launch_at_login(enable: bool) -> Result<(), LaunchAtLoginError
     <string>{app_id}</string>
     <key>ProgramArguments</key>
     <array>
-    <string>{program_arg}</string>{extra_line}
+    {arguments}
     </array>
     <key>RunAtLoad</key>
     <true/>
@@ -98,14 +85,8 @@ pub(crate) fn set_launch_at_login(enable: bool) -> Result<(), LaunchAtLoginError
 "#
     );
 
-    if let Some(parent) = plist_path.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            LaunchAtLoginError::io("failed to create LaunchAgents directory", error)
-        })?;
-    }
-    fs::write(&plist_path, plist)
-        .map_err(|error| LaunchAtLoginError::io("failed to write launch agent plist", error))?;
-    Ok(())
+    std::fs::create_dir_all(&agents_dir)?;
+    std::fs::write(&plist_path, plist)
 }
 
 fn escape_xml(s: &str) -> String {
@@ -116,8 +97,9 @@ fn escape_xml(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-pub(crate) fn reveal_in_file_manager(path: &std::path::Path) {
+pub(crate) fn reveal_in_file_manager(path: &Path) {
     let _ = std::process::Command::new("open")
-        .args(["-R", &path.to_string_lossy()])
+        .arg("-R")
+        .arg(path)
         .spawn();
 }

@@ -1,51 +1,58 @@
-use async_trait::async_trait;
-use log::{debug, info};
 use std::path::PathBuf;
 
+use async_trait::async_trait;
+use log::{debug, info};
+use tokio::process::Command;
+use tokio::sync::mpsc;
+
 use versi_backend::{
-    BackendError, BackendInfo, InstalledVersion, ManagerCapabilities, NodeVersion, RemoteVersion,
-    ShellInitOptions, VersionManager,
+    BackendError, InstallProgress, InstalledVersion, ManagerCapabilities, RemoteVersion,
+    ShellInitOptions, VersionManager, command_output_to_result, sanitize_terminal_text,
+};
+use versi_platform::HideWindow;
+
+use crate::version::{
+    parse_unix_installed, parse_unix_remote, parse_windows_installed, parse_windows_remote,
 };
 
-use crate::client::{NvmClient, NvmEnvironment};
-
+/// An nvm installation: nvm-sh sourced from `nvm_dir`, or the nvm-windows
+/// executable.
 #[derive(Debug, Clone)]
-pub struct NvmBackend {
-    info: BackendInfo,
-    client: NvmClient,
+pub enum NvmBackend {
+    Unix { nvm_dir: PathBuf },
+    Windows { nvm_exe: PathBuf },
 }
 
 impl NvmBackend {
-    #[must_use]
-    pub fn new(client: NvmClient, version: Option<String>) -> Self {
-        let (path, data_dir) = match &client.environment {
-            NvmEnvironment::Unix { nvm_dir } => (nvm_dir.join("nvm.sh"), Some(nvm_dir.clone())),
-            NvmEnvironment::Windows { nvm_exe } => (
-                nvm_exe.clone(),
-                nvm_exe.parent().map(std::path::Path::to_path_buf),
-            ),
-            NvmEnvironment::Wsl { nvm_dir, .. } => (
-                PathBuf::from(nvm_dir).join("nvm.sh"),
-                Some(PathBuf::from(nvm_dir)),
-            ),
+    async fn execute(&self, nvm_args: &[&str]) -> Result<String, BackendError> {
+        let mut cmd = match self {
+            Self::Unix { nvm_dir } => {
+                let script = "[ -s \"$NVM_DIR/nvm.sh\" ] && \\. \"$NVM_DIR/nvm.sh\"; nvm \"$@\"";
+                let mut cmd = Command::new("bash");
+                cmd.args(["-c", script, "bash"])
+                    .env("NVM_DIR", nvm_dir)
+                    .env("TERM", "dumb")
+                    .env("NO_COLOR", "1");
+                cmd
+            }
+            Self::Windows { nvm_exe } => Command::new(nvm_exe),
         };
+        let output = cmd
+            .args(nvm_args)
+            .hide_window()
+            .kill_on_drop(true)
+            .output()
+            .await?;
 
-        Self {
-            info: BackendInfo {
-                name: "nvm",
-                path,
-                version,
-                data_dir,
-                in_path: true,
-            },
-            client,
-        }
+        command_output_to_result(&output).map(|stdout| sanitize_terminal_text(&stdout))
     }
 
-    #[must_use]
-    pub fn with_in_path(mut self, in_path: bool) -> Self {
-        self.info.in_path = in_path;
-        self
+    /// The version of the nvm tool itself.
+    pub(crate) async fn version(&self) -> Result<String, BackendError> {
+        match self {
+            Self::Unix { .. } => self.execute(&["--version"]).await,
+            Self::Windows { .. } => self.execute(&["version"]).await,
+        }
     }
 }
 
@@ -56,113 +63,60 @@ impl VersionManager for NvmBackend {
     }
 
     fn capabilities(&self) -> ManagerCapabilities {
-        let supports_shell = !self.client.is_windows();
-        ManagerCapabilities {
-            supports_lts_filter: true,
-            supports_use_version: true,
-            supports_shell_integration: supports_shell,
-            supports_auto_switch: false,
-            supports_corepack: false,
-            supports_resolve_engines: false,
-            supports_uninstall: true,
-        }
-    }
-
-    fn backend_info(&self) -> &BackendInfo {
-        &self.info
+        ManagerCapabilities::default()
     }
 
     async fn list_installed(&self) -> Result<Vec<InstalledVersion>, BackendError> {
         debug!("nvm: listing installed versions");
-        self.client.list_installed().await
+        let output = self.execute(&["list"]).await?;
+        Ok(match self {
+            Self::Unix { .. } => parse_unix_installed(&output),
+            Self::Windows { .. } => parse_windows_installed(&output),
+        })
     }
 
     async fn list_remote(&self) -> Result<Vec<RemoteVersion>, BackendError> {
         debug!("nvm: listing remote versions");
-        self.client.list_remote().await
+        Ok(match self {
+            Self::Unix { .. } => parse_unix_remote(&self.execute(&["ls-remote"]).await?),
+            Self::Windows { .. } => {
+                parse_windows_remote(&self.execute(&["list", "available"]).await?)
+            }
+        })
     }
 
-    async fn list_remote_lts(&self) -> Result<Vec<RemoteVersion>, BackendError> {
-        debug!("nvm: listing remote LTS versions");
-        self.client.list_remote_lts().await
-    }
-
-    async fn current_version(&self) -> Result<Option<NodeVersion>, BackendError> {
-        debug!("nvm: getting current version");
-        self.client.current().await
-    }
-
-    async fn default_version(&self) -> Result<Option<NodeVersion>, BackendError> {
-        debug!("nvm: getting default version");
-        self.client.default_version().await
-    }
-
-    async fn install(&self, version: &str) -> Result<(), BackendError> {
+    async fn install(
+        &self,
+        version: &str,
+        _progress_tx: mpsc::Sender<InstallProgress>,
+    ) -> Result<(), BackendError> {
         info!("nvm: installing version {version}");
-        self.client.install(version).await
+        self.execute(&["install", version]).await?;
+        Ok(())
     }
 
     async fn uninstall(&self, version: &str) -> Result<(), BackendError> {
         info!("nvm: uninstalling version {version}");
-        self.client.uninstall(version).await
+        self.execute(&["uninstall", version]).await?;
+        Ok(())
     }
 
     async fn set_default(&self, version: &str) -> Result<(), BackendError> {
         info!("nvm: setting default version to {version}");
-        self.client.set_default(version).await
-    }
-
-    async fn use_version(&self, version: &str) -> Result<(), BackendError> {
-        info!("nvm: using version {version}");
-        self.client.use_version(version).await
+        match self {
+            Self::Unix { .. } => self.execute(&["alias", "default", version]).await?,
+            Self::Windows { .. } => self.execute(&["use", version]).await?,
+        };
+        Ok(())
     }
 
     fn shell_init_command(&self, _shell: &str, _options: &ShellInitOptions) -> Option<String> {
-        match &self.client.environment {
-            NvmEnvironment::Unix { nvm_dir } => Some(format!(
+        match self {
+            Self::Unix { nvm_dir } => Some(format!(
                 "export NVM_DIR=\"{}\" && [ -s \"$NVM_DIR/nvm.sh\" ] && \\. \"$NVM_DIR/nvm.sh\"",
                 nvm_dir.display()
             )),
-            NvmEnvironment::Wsl { nvm_dir, .. } => Some(format!(
-                "export NVM_DIR=\"{nvm_dir}\" && [ -s \"$NVM_DIR/nvm.sh\" ] && \\. \"$NVM_DIR/nvm.sh\""
-            )),
-            NvmEnvironment::Windows { .. } => None,
+            Self::Windows { .. } => None,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn unix_backend() -> NvmBackend {
-        let client = NvmClient::unix(PathBuf::from("/home/user/.nvm"));
-        NvmBackend::new(client, Some("0.40.1".to_string()))
-    }
-
-    fn windows_backend() -> NvmBackend {
-        let client = NvmClient::windows(PathBuf::from("C:\\nvm\\nvm.exe"));
-        NvmBackend::new(client, Some("1.1.12".to_string()))
-    }
-
-    #[test]
-    fn unix_capabilities_supports_shell_integration() {
-        let caps = unix_backend().capabilities();
-        assert!(caps.supports_shell_integration);
-        assert!(caps.supports_lts_filter);
-        assert!(caps.supports_use_version);
-        assert!(!caps.supports_auto_switch);
-        assert!(!caps.supports_corepack);
-        assert!(!caps.supports_resolve_engines);
-        assert!(caps.supports_uninstall);
-    }
-
-    #[test]
-    fn windows_capabilities_no_shell_integration() {
-        let caps = windows_backend().capabilities();
-        assert!(!caps.supports_shell_integration);
-        assert!(caps.supports_lts_filter);
-        assert!(caps.supports_use_version);
-        assert!(caps.supports_uninstall);
     }
 }

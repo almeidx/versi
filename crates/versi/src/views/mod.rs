@@ -1,13 +1,423 @@
-pub mod about_view;
-pub mod loading;
-pub mod main_view;
-pub mod onboarding;
-pub mod settings_view;
+//! The window: sidebar, current page, notices and status bar, with menus and dialogs on top.
 
-pub fn content_padding(has_tabs: bool) -> iced::Padding {
-    if has_tabs {
-        iced::Padding::new(24.0).right(0.0)
-    } else {
-        iced::Padding::new(24.0).top(12.0).right(0.0)
+mod about;
+mod dialogs;
+pub mod onboarding;
+mod settings;
+pub mod versions;
+mod widgets;
+
+use iced::widget::{
+    Space, button, column, container, mouse_area, progress_bar, row, stack, svg, text,
+};
+use iced::{Alignment, Element, Length, Theme};
+use versi_backend::{InstallProgress, NodeVersion};
+
+use crate::icon;
+use crate::message::Message;
+use crate::settings::AppSettings;
+use crate::state::{AppUpdateState, ContextMenu, MainState, MenuTarget, Operation, Page};
+use crate::{plan, theme};
+
+use widgets::{fill, horizontal_line, muted, vertical_line};
+
+pub fn loading<'a>() -> Element<'a, Message> {
+    iced::widget::center(text("Loading…").style(theme::muted)).into()
+}
+
+pub fn main<'a>(state: &'a MainState, settings: &'a AppSettings) -> Element<'a, Message> {
+    let page = match state.page {
+        Page::Versions => versions::view(state),
+        Page::Settings => settings::view(state, settings),
+        Page::About => about::view(state),
+    };
+
+    let content = column![
+        page,
+        error_notices(state),
+        horizontal_line(),
+        status_bar(state)
+    ];
+    let window = row![sidebar(state), vertical_line(), content];
+
+    let mut layers = stack![mouse_area(window).on_move(Message::CursorMoved)];
+    if let Some(menu) = &state.context_menu {
+        layers = layers.push(context_menu(state, menu));
     }
+    if let Some(modal) = &state.modal {
+        layers = layers.push(dialogs::overlay(state, modal));
+    }
+    layers.into()
+}
+
+fn sidebar(state: &MainState) -> Element<'_, Message> {
+    let mut sidebar = column![
+        nav_item(icon::layers(15.0), "Versions", Page::Versions, state.page),
+        nav_item(icon::settings(15.0), "Settings", Page::Settings, state.page),
+        nav_item(icon::info(15.0), "About", Page::About, state.page),
+        Space::new().height(Length::Fill),
+    ]
+    .spacing(2)
+    .padding(8);
+
+    let engine = match &state.backend_detection.version {
+        Some(version) => format!("{} {version}", state.backend_name),
+        None => state.backend_name.to_string(),
+    };
+    let default = state
+        .env
+        .default_version
+        .map_or_else(|| "none".to_string(), |version| version.to_string());
+    let mut facts = column![fact("Default", default), fact("Engine", engine)]
+        .spacing(8)
+        .padding([4, 8]);
+
+    if let Some(update) = &state.backend_update {
+        facts = facts.push(widgets::link(
+            format!("{} {} available", state.backend_name, update.latest_version),
+            Message::OpenBackendUpdate,
+        ));
+    }
+    if let Some(update) = &state.app_update {
+        facts = facts.push(app_update(update, &state.app_update_state));
+    }
+
+    sidebar = sidebar.push(facts);
+
+    container(sidebar)
+        .width(theme::SIDEBAR_WIDTH)
+        .height(Length::Fill)
+        .style(theme::chrome)
+        .into()
+}
+
+fn nav_item<'a>(
+    icon: svg::Svg<'a, Theme>,
+    label: &'a str,
+    page: Page,
+    current: Page,
+) -> Element<'a, Message> {
+    button(
+        row![icon, text(label)]
+            .spacing(8)
+            .align_y(Alignment::Center),
+    )
+    .on_press(Message::Navigate(page))
+    .padding([6, 8])
+    .width(Length::Fill)
+    .style(theme::selectable(page == current))
+    .into()
+}
+
+fn fact(label: &str, value: String) -> Element<'_, Message> {
+    column![
+        text(label).size(theme::TEXT_TINY).style(theme::muted),
+        text(value).size(theme::TEXT_SMALL),
+    ]
+    .spacing(1)
+    .into()
+}
+
+fn app_update<'a>(
+    update: &versi_core::AppUpdate,
+    progress: &'a AppUpdateState,
+) -> Element<'a, Message> {
+    let version = &update.latest_version;
+    match progress {
+        AppUpdateState::Idle => {
+            let action = if update.download_url.is_some() {
+                Message::StartAppUpdate
+            } else {
+                Message::OpenAppUpdate
+            };
+            column![
+                muted(format!("Versi {version} is available")),
+                row![
+                    widgets::link("Update", action),
+                    widgets::link("Release notes", Message::OpenAppUpdate),
+                ]
+                .spacing(10),
+            ]
+            .spacing(2)
+            .into()
+        }
+        AppUpdateState::Downloading { downloaded, total } => {
+            let percent = downloaded
+                .saturating_mul(100)
+                .checked_div(*total)
+                .unwrap_or(0);
+            muted(format!(
+                "Downloading Versi {version}… {}%",
+                percent.min(100)
+            ))
+            .into()
+        }
+        AppUpdateState::Extracting | AppUpdateState::Applying => {
+            muted(format!("Installing Versi {version}…")).into()
+        }
+        AppUpdateState::RestartRequired => column![
+            muted(format!("Versi {version} is ready")),
+            widgets::link("Restart to update", Message::RestartApp),
+        ]
+        .spacing(2)
+        .into(),
+        AppUpdateState::Failed(error) => column![
+            text(format!("Update failed: {error}"))
+                .size(theme::TEXT_SMALL)
+                .style(theme::danger_text),
+            row![
+                widgets::link("Retry", Message::StartAppUpdate),
+                widgets::link("Download", Message::OpenAppUpdate),
+            ]
+            .spacing(10),
+        ]
+        .spacing(2)
+        .into(),
+    }
+}
+
+/// Failed operations, newest last; each stays until dismissed or expired.
+fn error_notices(state: &MainState) -> Element<'_, Message> {
+    column(state.toasts.iter().map(|toast| {
+        container(
+            row![
+                text(&toast.message)
+                    .size(theme::TEXT_SMALL)
+                    .width(Length::Fill),
+                button(icon::close(12.0))
+                    .on_press(Message::ToastDismiss(toast.id))
+                    .padding(4)
+                    .style(theme::flat_button),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([4, 12])
+        .width(Length::Fill)
+        .style(theme::notice_danger)
+        .into()
+    }))
+    .into()
+}
+
+fn status_bar(state: &MainState) -> Element<'_, Message> {
+    let installed = &state.env.installed_versions;
+    let summary = format!(
+        "{} {} installed",
+        installed.len(),
+        if installed.len() == 1 {
+            "version"
+        } else {
+            "versions"
+        }
+    );
+
+    let mut bar = row![muted(summary)].spacing(12).align_y(Alignment::Center);
+
+    let vulnerable = state.security_findings.len();
+    if vulnerable > 0 {
+        bar = bar.push(
+            row![
+                icon::warning(12.0),
+                text(format!("{vulnerable} with known vulnerabilities"))
+                    .size(theme::TEXT_SMALL)
+                    .style(theme::warning_text),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        );
+    }
+
+    bar = bar.push(fill());
+    bar = activity(state, bar);
+
+    container(bar)
+        .padding([0, 12])
+        .height(28)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .style(theme::chrome)
+        .into()
+}
+
+fn activity<'a>(
+    state: &'a MainState,
+    mut bar: iced::widget::Row<'a, Message>,
+) -> iced::widget::Row<'a, Message> {
+    let queue = &state.operation_queue;
+    let current = queue
+        .active_installs
+        .first()
+        .or(queue.exclusive_op.as_ref())
+        .map(|operation| operation_text(operation, &state.install_progress));
+
+    if let Some(batch) = &state.batch {
+        bar = bar.push(muted(format!(
+            "{} — {} of {}",
+            batch.label,
+            (batch.done() + 1).min(batch.total),
+            batch.total
+        )));
+        #[allow(clippy::cast_precision_loss)]
+        let fraction = batch.done() as f32 / batch.total.max(1) as f32;
+        bar = bar.push(
+            progress_bar(0.0..=1.0, fraction)
+                .length(120)
+                .girth(4)
+                .style(theme::progress),
+        );
+        bar = bar.push(
+            button(text("Cancel").size(theme::TEXT_TINY))
+                .on_press(Message::CancelBatch)
+                .padding([2, 8])
+                .style(theme::push),
+        );
+    } else if let Some(current) = current {
+        bar = bar.push(muted(current));
+        let waiting = queue.pending.len() + queue.active_installs.len().saturating_sub(1);
+        if waiting > 0 {
+            bar = bar.push(muted(format!("+{waiting} more")));
+        }
+    } else if state.env.loading {
+        bar = bar.push(muted("Refreshing…"));
+    }
+    bar
+}
+
+fn operation_text(
+    operation: &Operation,
+    progress: &std::collections::HashMap<NodeVersion, InstallProgress>,
+) -> String {
+    match operation {
+        Operation::Install { version } => {
+            format!(
+                "Installing {version} — {}",
+                install_progress_text(progress.get(version))
+            )
+        }
+        Operation::Uninstall { version } => format!("Uninstalling {version}…"),
+        Operation::SetDefault { version } => format!("Setting {version} as default…"),
+    }
+}
+
+/// "48%", or the phase the install is in.
+pub(super) fn install_progress_text(progress: Option<&InstallProgress>) -> String {
+    match progress {
+        Some(InstallProgress::Downloading {
+            downloaded_bytes,
+            total_bytes,
+        }) if *total_bytes > 0 => format!(
+            "{}%",
+            (downloaded_bytes.saturating_mul(100) / total_bytes).min(100)
+        ),
+        Some(InstallProgress::Extracting) => "extracting…".to_string(),
+        Some(InstallProgress::Configuring) => "configuring…".to_string(),
+        _ => "starting…".to_string(),
+    }
+}
+
+/// The context menu at the cursor, pulled back inside the window when it would overflow.
+fn context_menu<'a>(state: &'a MainState, menu: &'a ContextMenu) -> Element<'a, Message> {
+    const ITEM_HEIGHT: f32 = 30.0;
+
+    let dismiss = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+        .on_press(Message::CloseContextMenu)
+        .on_right_press(Message::CloseContextMenu);
+
+    let placed = iced::widget::responsive(move |window| {
+        let items = menu_items(state, menu.target);
+        #[allow(clippy::cast_precision_loss)]
+        let height = items.len() as f32 * ITEM_HEIGHT;
+        let x = menu
+            .position
+            .x
+            .min(window.width - theme::MENU_WIDTH - 4.0)
+            .max(0.0);
+        let y = menu.position.y.min(window.height - height - 4.0).max(0.0);
+
+        let menu_box = container(column(items))
+            .padding(4)
+            .width(theme::MENU_WIDTH)
+            .style(theme::popup);
+        column![
+            Space::new().height(y),
+            row![Space::new().width(x), menu_box],
+        ]
+        .into()
+    });
+
+    stack![dismiss, placed].into()
+}
+
+fn menu_items<'a>(state: &MainState, target: MenuTarget) -> Vec<Element<'a, Message>> {
+    let item = |label: String, message: Message| -> Element<'a, Message> {
+        button(text(label))
+            .on_press(message)
+            .padding([5, 10])
+            .width(Length::Fill)
+            .style(theme::menu_item)
+            .into()
+    };
+    let danger_item = |label: String, message: Message| -> Element<'a, Message> {
+        button(text(label))
+            .on_press(message)
+            .padding([5, 10])
+            .width(Length::Fill)
+            .style(theme::menu_item_danger)
+            .into()
+    };
+    let separator =
+        || -> Element<'a, Message> { container(horizontal_line()).padding([3, 0]).into() };
+
+    let mut items: Vec<Element<Message>> = Vec::new();
+    match target {
+        MenuTarget::Version(version) => {
+            if state.env.installed_set.contains(&version) {
+                if state.env.default_version != Some(version) {
+                    items.push(item("Set as Default".into(), Message::SetDefault(version)));
+                }
+                items.push(danger_item(
+                    "Uninstall".into(),
+                    Message::RequestUninstall(version),
+                ));
+            } else {
+                items.push(item("Install".into(), Message::StartInstall(version)));
+            }
+            items.push(separator());
+            items.push(item("Details…".into(), Message::ShowVersionDetail(version)));
+            items.push(item(
+                "Copy Version Number".into(),
+                Message::CopyToClipboard(version.to_string()),
+            ));
+            items.push(item(
+                "Open Changelog".into(),
+                Message::OpenChangelog(version),
+            ));
+        }
+        MenuTarget::Major(major) => {
+            let installed = &state.env.installed_versions;
+            let update = plan::updates(installed, &state.available_versions.latest_by_major)
+                .into_iter()
+                .find(|update| update.to.major == major);
+            if let Some(update) = update {
+                items.push(item(
+                    format!("Update to {}", update.to),
+                    Message::UpdateMajor(major),
+                ));
+                items.push(separator());
+            }
+            if !plan::older_in_major(installed, major).is_empty() {
+                items.push(danger_item(
+                    "Remove Older Versions…".into(),
+                    Message::RequestRemoveOlder(major),
+                ));
+            }
+            items.push(danger_item(
+                format!("Remove All Node {major} Versions…"),
+                Message::RequestRemoveMajor(major),
+            ));
+        }
+    }
+
+    items
 }

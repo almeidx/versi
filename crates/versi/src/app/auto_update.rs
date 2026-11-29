@@ -20,76 +20,67 @@ impl Versi {
         let AppState::Main(state) = &mut self.state else {
             return Task::none();
         };
-
         if !matches!(
             state.app_update_state,
             AppUpdateState::Idle | AppUpdateState::Failed(_)
         ) {
             return Task::none();
         }
-
         let Some(update) = &state.app_update else {
             return Task::none();
         };
-
-        let Some(url) = &update.download_url else {
+        let Some(url) = update.download_url.clone() else {
             return Task::none();
         };
-
-        let url = url.clone();
         let expected_sha256 = update.download_sha256.clone();
         state.app_update_state = AppUpdateState::Downloading {
             downloaded: 0,
             total: update.download_size.unwrap_or(0),
         };
-
         let client = self.http_client.clone();
 
-        Task::run(
-            iced::stream::channel(
-                32,
-                move |mut sender: iced::futures::channel::mpsc::Sender<Message>| async move {
-                    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+        Task::stream(iced::stream::channel(
+            32,
+            move |mut sender: iced::futures::channel::mpsc::Sender<Message>| async move {
+                let (tx, mut rx) = tokio::sync::mpsc::channel(32);
 
-                    let download_handle = tokio::spawn(async move {
-                        versi_core::auto_update::download_and_apply(
-                            &client,
-                            &url,
-                            expected_sha256.as_deref(),
-                            tx,
-                        )
-                        .await
-                    });
+                // Extracting and applying block, so the download runs on its own task
+                // to keep progress flowing.
+                let download = tokio::spawn(async move {
+                    versi_core::auto_update::download_and_apply(
+                        &client,
+                        &url,
+                        expected_sha256.as_deref(),
+                        tx,
+                    )
+                    .await
+                });
 
-                    while let Some(progress) = rx.recv().await {
-                        let msg = match progress {
-                            UpdateProgress::Downloading { downloaded, total } => {
-                                Message::AppUpdateProgress { downloaded, total }
-                            }
-                            UpdateProgress::Extracting => Message::AppUpdateExtracting,
-                            UpdateProgress::Applying => Message::AppUpdateApplying,
-                            UpdateProgress::Complete(_) | UpdateProgress::Failed(_) => continue,
-                        };
-                        let _ = sender.send(msg).await;
-                    }
-
-                    let result = match download_handle.await {
-                        Ok(result) => {
-                            result.map_err(|error| AppError::auto_update_failed("apply", error))
+                while let Some(progress) = rx.recv().await {
+                    let message = match progress {
+                        UpdateProgress::Downloading { downloaded, total } => {
+                            Message::AppUpdateProgress { downloaded, total }
                         }
-                        Err(error) => Err(AppError::auto_update_failed(
-                            "task join",
-                            format!("update task panicked: {error}"),
-                        )),
+                        UpdateProgress::Extracting => Message::AppUpdateExtracting,
+                        UpdateProgress::Applying => Message::AppUpdateApplying,
                     };
+                    let _ = sender.send(message).await;
+                }
 
-                    let _ = sender
-                        .send(Message::AppUpdateComplete(Box::new(result)))
-                        .await;
-                },
-            ),
-            std::convert::identity,
-        )
+                let result = match download.await {
+                    Ok(result) => {
+                        result.map_err(|error| AppError::auto_update_failed("apply", error))
+                    }
+                    Err(error) => Err(AppError::auto_update_failed(
+                        "task join",
+                        format!("update task panicked: {error}"),
+                    )),
+                };
+                let _ = sender
+                    .send(Message::AppUpdateComplete(Box::new(result)))
+                    .await;
+            },
+        ))
     }
 
     pub(super) fn handle_app_update_progress(&mut self, downloaded: u64, total: u64) {
@@ -115,17 +106,11 @@ impl Versi {
         result: Result<ApplyResult, AppError>,
     ) -> Task<Message> {
         if let AppState::Main(state) = &mut self.state {
-            match result {
-                Ok(ApplyResult::RestartRequired) => {
-                    state.app_update_state = AppUpdateState::RestartRequired;
-                }
-                Ok(ApplyResult::ExitForInstaller) => {
-                    return iced::exit();
-                }
-                Err(e) => {
-                    state.app_update_state = AppUpdateState::Failed(e);
-                }
-            }
+            state.app_update_state = match result {
+                Ok(ApplyResult::RestartRequired) => AppUpdateState::RestartRequired,
+                Ok(ApplyResult::ExitForInstaller) => return iced::exit(),
+                Err(error) => AppUpdateState::Failed(error),
+            };
         }
         Task::none()
     }
@@ -145,236 +130,53 @@ impl Versi {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_app_with_two_environments;
+    use super::super::test_app;
     use super::*;
     use versi_core::AppUpdate;
 
-    fn sample_update(download_url: Option<&str>, download_size: Option<u64>) -> AppUpdate {
-        AppUpdate {
+    #[test]
+    fn update_starts_only_from_idle_or_failed_with_a_download() {
+        let update = |download_url: Option<&str>| AppUpdate {
             current_version: "0.9.0".to_string(),
             latest_version: "0.10.0".to_string(),
             release_url: "https://example.com/release".to_string(),
             release_notes: None,
-            download_url: download_url.map(ToString::to_string),
-            download_size,
-            download_sha256: Some(
-                "50639d63848d275a7efcd04478de62ca0df8f35dfd75be490e4fcae667ecd436".to_string(),
-            ),
-        }
-    }
+            download_url: download_url.map(str::to_string),
+            download_size: Some(42),
+            download_sha256: None,
+        };
+        let downloadable = || Some(update(Some("https://example.com/download.zip")));
+        let failed = || AppUpdateState::Failed(AppError::auto_update_failed("apply", "disk full"));
+        let in_progress = AppUpdateState::Downloading {
+            downloaded: 5,
+            total: 10,
+        };
 
-    #[test]
-    fn start_app_update_sets_downloading_when_update_is_ready() {
-        let mut app = test_app_with_two_environments();
-        let state = app.main_state_mut();
-        state.app_update = Some(sample_update(
-            Some("https://example.com/download.zip"),
-            Some(42),
-        ));
-        state.app_update_state = AppUpdateState::Idle;
-
-        let _ = app.handle_start_app_update();
-
-        let state = app.main_state();
-        assert!(matches!(
-            state.app_update_state,
-            AppUpdateState::Downloading {
-                downloaded: 0,
-                total: 42
-            }
-        ));
-    }
-
-    #[test]
-    fn start_app_update_keeps_state_when_not_ready() {
-        let mut app = test_app_with_two_environments();
-        let state = app.main_state_mut();
-        state.app_update = Some(sample_update(None, Some(5)));
-        state.app_update_state = AppUpdateState::Idle;
-
-        let _ = app.handle_start_app_update();
-
-        let state = app.main_state();
-        assert!(matches!(state.app_update_state, AppUpdateState::Idle));
-
-        let state = app.main_state_mut();
-        state.app_update = Some(sample_update(
-            Some("https://example.com/download.zip"),
-            Some(5),
-        ));
-        state.app_update_state = AppUpdateState::Applying;
-
-        let _ = app.handle_start_app_update();
-
-        let state = app.main_state();
-        assert!(matches!(state.app_update_state, AppUpdateState::Applying));
-    }
-
-    #[test]
-    fn app_update_progress_handlers_update_state_variants() {
-        let mut app = test_app_with_two_environments();
-
-        app.handle_app_update_progress(10, 100);
-        let state = app.main_state();
-        assert!(matches!(
-            state.app_update_state,
-            AppUpdateState::Downloading {
-                downloaded: 10,
-                total: 100
-            }
-        ));
-
-        app.handle_app_update_extracting();
-        let state = app.main_state();
-        assert!(matches!(state.app_update_state, AppUpdateState::Extracting));
-
-        app.handle_app_update_applying();
-        let state = app.main_state();
-        assert!(matches!(state.app_update_state, AppUpdateState::Applying));
-    }
-
-    #[test]
-    fn app_update_complete_sets_restart_required_or_failed() {
-        let mut app = test_app_with_two_environments();
-        let _ = app.handle_app_update_complete(Ok(ApplyResult::RestartRequired));
-
-        let state = app.main_state();
-        assert!(matches!(
-            state.app_update_state,
-            AppUpdateState::RestartRequired
-        ));
-
-        let mut app = test_app_with_two_environments();
-        let _ = app
-            .handle_app_update_complete(Err(AppError::auto_update_failed("apply", "apply failed")));
-        let state = app.main_state();
-        assert!(matches!(
-            &state.app_update_state,
-            AppUpdateState::Failed(AppError::AutoUpdateFailed { phase, details })
-                if phase == &"apply"
-                    && details == &crate::error::AppErrorDetail::from("apply failed")
-        ));
-    }
-
-    #[test]
-    fn start_app_update_noop_when_no_update_available() {
-        let mut app = test_app_with_two_environments();
-        app.main_state_mut().app_update = None;
-        app.main_state_mut().app_update_state = AppUpdateState::Idle;
-
-        let _ = app.handle_start_app_update();
-
-        assert!(matches!(
-            app.main_state().app_update_state,
-            AppUpdateState::Idle
-        ));
-    }
-
-    #[test]
-    fn start_app_update_retries_from_failed_state() {
-        let mut app = test_app_with_two_environments();
-        let state = app.main_state_mut();
-        state.app_update = Some(sample_update(
-            Some("https://example.com/download.zip"),
-            Some(99),
-        ));
-        state.app_update_state =
-            AppUpdateState::Failed(AppError::auto_update_failed("apply", "disk full"));
-
-        let _ = app.handle_start_app_update();
-
-        assert!(matches!(
-            app.main_state().app_update_state,
-            AppUpdateState::Downloading {
-                downloaded: 0,
-                total: 99
-            }
-        ));
-    }
-
-    #[test]
-    fn start_app_update_blocked_for_non_retriable_states() {
-        for initial_state in [
-            AppUpdateState::Downloading {
-                downloaded: 0,
-                total: 0,
-            },
-            AppUpdateState::Extracting,
-            AppUpdateState::RestartRequired,
+        for (initial, app_update, starts) in [
+            (AppUpdateState::Idle, downloadable(), true),
+            (failed(), downloadable(), true),
+            (AppUpdateState::Idle, Some(update(None)), false),
+            (AppUpdateState::Idle, None, false),
+            (in_progress, downloadable(), false),
+            (AppUpdateState::Extracting, downloadable(), false),
+            (AppUpdateState::Applying, downloadable(), false),
+            (AppUpdateState::RestartRequired, downloadable(), false),
         ] {
-            let mut app = test_app_with_two_environments();
-            let state = app.main_state_mut();
-            state.app_update = Some(sample_update(
-                Some("https://example.com/download.zip"),
-                Some(42),
-            ));
-            state.app_update_state = initial_state;
+            let mut app = test_app();
+            let case = format!("{initial:?}, update: {app_update:?}");
+            app.main_state_mut().app_update_state = initial;
+            app.main_state_mut().app_update = app_update;
 
             let _ = app.handle_start_app_update();
 
-            let state = app.main_state();
-            assert!(
-                !matches!(
-                    state.app_update_state,
-                    AppUpdateState::Downloading {
-                        downloaded: 0,
-                        total: 42
-                    }
-                ),
-                "should not transition to Downloading from non-retriable state"
+            let started = matches!(
+                app.main_state().app_update_state,
+                AppUpdateState::Downloading {
+                    downloaded: 0,
+                    total: 42
+                }
             );
+            assert_eq!(started, starts, "{case}");
         }
-    }
-
-    #[test]
-    fn start_app_update_uses_zero_when_download_size_is_none() {
-        let mut app = test_app_with_two_environments();
-        let state = app.main_state_mut();
-        state.app_update = Some(sample_update(
-            Some("https://example.com/download.zip"),
-            None,
-        ));
-        state.app_update_state = AppUpdateState::Idle;
-
-        let _ = app.handle_start_app_update();
-
-        assert!(matches!(
-            app.main_state().app_update_state,
-            AppUpdateState::Downloading {
-                downloaded: 0,
-                total: 0
-            }
-        ));
-    }
-
-    #[test]
-    fn app_update_progress_overwrites_prior_state() {
-        let mut app = test_app_with_two_environments();
-
-        app.handle_app_update_progress(10, 100);
-        app.handle_app_update_progress(50, 100);
-
-        assert!(matches!(
-            app.main_state().app_update_state,
-            AppUpdateState::Downloading {
-                downloaded: 50,
-                total: 100
-            }
-        ));
-    }
-
-    #[test]
-    fn app_update_complete_failed_preserves_phase_string() {
-        let mut app = test_app_with_two_environments();
-        let _ = app.handle_app_update_complete(Err(AppError::auto_update_failed(
-            "task join",
-            "update task panicked: JoinError",
-        )));
-
-        assert!(matches!(
-            &app.main_state().app_update_state,
-            AppUpdateState::Failed(AppError::AutoUpdateFailed { phase, .. })
-                if phase == &"task join"
-        ));
     }
 }

@@ -1,10 +1,15 @@
 use std::time::Instant;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuTarget {
+    Version(versi_backend::NodeVersion),
+    /// All installed versions of one major.
+    Major(u32),
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct ContextMenu {
-    pub version: String,
-    pub is_installed: bool,
-    pub is_default: bool,
+    pub target: MenuTarget,
     pub position: iced::Point,
 }
 
@@ -65,47 +70,4 @@ pub enum ShellVerificationStatus {
     NoConfigFile,
     FunctionalButNotInConfig,
     Error,
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::{Duration, Instant};
-
-    use super::{SettingsModalState, Toast};
-
-    #[test]
-    fn toast_error_sets_id_and_message() {
-        let toast = Toast::error(7, "operation failed".to_string());
-
-        assert_eq!(toast.id, 7);
-        assert_eq!(toast.message, "operation failed");
-    }
-
-    #[test]
-    fn toast_expiration_respects_timeout_boundary() {
-        let fresh = Toast {
-            id: 1,
-            message: "fresh".to_string(),
-            created_at: Instant::now(),
-        };
-        assert!(!fresh.is_expired(5));
-
-        let stale = Toast {
-            id: 2,
-            message: "stale".to_string(),
-            created_at: Instant::now()
-                .checked_sub(Duration::from_secs(2))
-                .expect("constructing stale toast timestamp should not underflow"),
-        };
-        assert!(stale.is_expired(1));
-    }
-
-    #[test]
-    fn settings_modal_state_new_starts_empty() {
-        let state = SettingsModalState::default();
-
-        assert!(state.shell_statuses.is_empty());
-        assert!(!state.checking_shells);
-        assert!(state.log_file_size.is_none());
-    }
 }

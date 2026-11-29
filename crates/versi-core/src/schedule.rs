@@ -3,19 +3,16 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use thiserror::Error;
 
-use crate::http::response_snippet;
+use crate::http::error_body_snippet;
 
 const SCHEDULE_URL: &str = "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct VersionSchedule {
     pub start: String,
-    #[serde(default)]
     pub lts: Option<String>,
-    #[serde(default)]
     pub maintenance: Option<String>,
     pub end: String,
-    #[serde(default)]
     pub codename: Option<String>,
 }
 
@@ -48,22 +45,7 @@ impl ReleaseSchedule {
             return true;
         };
 
-        let today = chrono::Utc::now().date_naive();
-        end_date > today
-    }
-
-    #[must_use]
-    pub fn is_lts(&self, major: u32) -> bool {
-        self.versions
-            .get(&major)
-            .is_some_and(|s| s.lts.is_some() || s.codename.is_some())
-    }
-
-    #[must_use]
-    pub fn codename(&self, major: u32) -> Option<&str> {
-        self.versions
-            .get(&major)
-            .and_then(|s| s.codename.as_deref())
+        end_date > chrono::Utc::now().date_naive()
     }
 }
 
@@ -81,28 +63,20 @@ pub async fn fetch_release_schedule(
         .await
         .map_err(ScheduleError::Request)?;
 
-    if !response.status().is_success() {
-        let status = response.status();
-        let body_snippet = response
-            .text()
-            .await
-            .ok()
-            .map_or_default(|body| response_snippet(&body, 160));
+    let status = response.status();
+    if !status.is_success() {
         return Err(ScheduleError::HttpStatus {
             status,
-            body_snippet,
+            body_snippet: error_body_snippet(response).await,
         });
     }
 
     let raw: HashMap<String, VersionSchedule> =
         response.json().await.map_err(ScheduleError::Parse)?;
 
-    let versions: HashMap<u32, VersionSchedule> = raw
+    let versions = raw
         .into_iter()
-        .filter_map(|(key, value)| {
-            let major = key.trim_start_matches('v').parse().ok()?;
-            Some((major, value))
-        })
+        .filter_map(|(key, value)| Some((key.trim_start_matches('v').parse().ok()?, value)))
         .collect();
 
     Ok(ReleaseSchedule { versions })
@@ -112,104 +86,23 @@ pub async fn fetch_release_schedule(
 mod tests {
     use super::*;
 
-    fn create_test_schedule() -> ReleaseSchedule {
-        let mut versions = HashMap::new();
-
-        versions.insert(
-            20,
-            VersionSchedule {
-                start: "2023-04-18".to_string(),
-                lts: Some("2023-10-24".to_string()),
-                maintenance: Some("2024-10-22".to_string()),
-                end: "2026-04-30".to_string(),
-                codename: Some("Iron".to_string()),
-            },
-        );
-
-        versions.insert(
-            18,
-            VersionSchedule {
-                start: "2022-04-19".to_string(),
-                lts: Some("2022-10-25".to_string()),
-                maintenance: Some("2023-10-18".to_string()),
-                end: "2025-04-30".to_string(),
-                codename: Some("Hydrogen".to_string()),
-            },
-        );
-
-        versions.insert(
-            16,
-            VersionSchedule {
-                start: "2021-04-20".to_string(),
-                lts: Some("2021-10-26".to_string()),
-                maintenance: Some("2022-10-18".to_string()),
-                end: "2023-09-11".to_string(),
-                codename: Some("Gallium".to_string()),
-            },
-        );
-
-        versions.insert(
-            23,
-            VersionSchedule {
-                start: "2024-04-23".to_string(),
-                lts: None,
-                maintenance: None,
-                end: "2025-06-01".to_string(),
-                codename: None,
-            },
-        );
-
-        ReleaseSchedule { versions }
-    }
-
     #[test]
-    fn is_lts_with_codename() {
-        let schedule = create_test_schedule();
-        assert!(schedule.is_lts(20));
-        assert!(schedule.is_lts(18));
-    }
+    fn is_active_uses_end_date_and_falls_back_to_major_for_unknown_versions() {
+        let schedule = ReleaseSchedule {
+            versions: HashMap::from([(
+                16,
+                VersionSchedule {
+                    start: "2021-04-20".to_string(),
+                    lts: Some("2021-10-26".to_string()),
+                    maintenance: Some("2022-10-18".to_string()),
+                    end: "2023-09-11".to_string(),
+                    codename: Some("Gallium".to_string()),
+                },
+            )]),
+        };
 
-    #[test]
-    fn is_lts_without_codename() {
-        let schedule = create_test_schedule();
-        assert!(!schedule.is_lts(23));
-    }
-
-    #[test]
-    fn is_lts_unknown_version() {
-        let schedule = create_test_schedule();
-        assert!(!schedule.is_lts(99));
-    }
-
-    #[test]
-    fn codename_returns_known_entry() {
-        let schedule = create_test_schedule();
-        assert_eq!(schedule.codename(20), Some("Iron"));
-        assert_eq!(schedule.codename(18), Some("Hydrogen"));
-        assert_eq!(schedule.codename(23), None);
-    }
-
-    #[test]
-    fn codename_unknown_version() {
-        let schedule = create_test_schedule();
-        assert_eq!(schedule.codename(99), None);
-    }
-
-    #[test]
-    fn is_active_unknown_version_high() {
-        let schedule = create_test_schedule();
-        assert!(schedule.is_active(99));
-    }
-
-    #[test]
-    fn is_active_unknown_version_low() {
-        let schedule = create_test_schedule();
-        assert!(!schedule.is_active(10));
-    }
-
-    #[test]
-    fn is_active_eol_version() {
-        let schedule = create_test_schedule();
         assert!(!schedule.is_active(16));
+        assert!(schedule.is_active(99));
+        assert!(!schedule.is_active(10));
     }
 }

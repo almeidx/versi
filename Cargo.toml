@@ -4,10 +4,8 @@ members = [
     "crates/versi",
     "crates/versi-backend",
     "crates/versi-core",
-    "crates/versi-asdf",
     "crates/versi-fnm",
     "crates/versi-nvm",
-    "crates/versi-volta",
     "crates/versi-shell",
     "crates/versi-platform",
 ]
@@ -16,7 +14,6 @@ members = [
 version = "0.13.0"
 edition = "2024"
 license = "GPL-3.0-only"
-repository = "https://github.com/almeidx/versi"
 
 [workspace.dependencies]
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "process", "io-util", "fs", "time", "sync"] }

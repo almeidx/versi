@@ -11,6 +11,7 @@ mod fs_utils;
 mod icon;
 mod logging;
 mod message;
+mod plan;
 mod settings;
 mod single_instance;
 mod state;
@@ -18,7 +19,6 @@ mod theme;
 mod tray;
 mod version_query;
 mod views;
-mod widgets;
 #[cfg(windows)]
 mod windows_window;
 
@@ -46,7 +46,7 @@ fn main() -> iced::Result {
     }
 
     let settings = settings::AppSettings::load();
-    logging::init_logging(settings.debug_logging, settings.max_log_size_bytes);
+    logging::init_logging(settings.debug_logging);
 
     log::info!("Versi {} starting", env!("CARGO_PKG_VERSION"));
 
@@ -70,7 +70,7 @@ fn main() -> iced::Result {
             iced::Size::new(geo.width, geo.height),
             window::Position::Specific(iced::Point::new(geo.x, geo.y)),
         ),
-        _ => (iced::Size::new(800.0, 600.0), window::Position::Default),
+        _ => (iced::Size::new(900.0, 620.0), window::Position::Default),
     };
 
     #[cfg(target_os = "linux")]
@@ -89,10 +89,14 @@ fn main() -> iced::Result {
     .title(|state: &app::Versi| state.title())
     .subscription(|state: &app::Versi| state.subscription())
     .theme(|state: &app::Versi| state.theme())
+    .settings(iced::Settings {
+        default_text_size: theme::TEXT.into(),
+        ..Default::default()
+    })
     .window(window::Settings {
         size: window_size,
         position: window_position,
-        min_size: Some(iced::Size::new(600.0, 400.0)),
+        min_size: Some(iced::Size::new(720.0, 420.0)),
         icon,
         visible: true,
         exit_on_close_request: false,

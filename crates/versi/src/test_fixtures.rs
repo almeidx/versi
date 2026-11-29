@@ -14,8 +14,6 @@ pub fn installed(version: &str, is_default: bool) -> versi_backend::InstalledVer
     versi_backend::InstalledVersion {
         version: version.parse().expect("test version should parse"),
         is_default,
-        lts_codename: None,
-        disk_size: None,
     }
 }
 
