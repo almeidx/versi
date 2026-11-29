@@ -1,7 +1,6 @@
 use std::process::Output;
 
 use tokio::process::Command;
-use versi_core::HideWindow;
 
 use crate::error::BackendError;
 
@@ -38,8 +37,7 @@ pub fn command_output_to_result(output: &Output) -> Result<String, BackendError>
 }
 
 /// Download `script_path` from the latest release of a GitHub repository
-/// (verified through the GitHub Contents API) and run it with the platform's
-/// script interpreter.
+/// (verified through the GitHub Contents API) and run it with bash.
 ///
 /// # Errors
 ///
@@ -51,17 +49,7 @@ pub async fn run_github_install_script(
     script_path: &str,
     label: &str,
 ) -> Result<(), BackendError> {
-    let (extension, program, args): (_, _, &[&str]) = if cfg!(windows) {
-        (
-            "ps1",
-            "powershell",
-            &["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
-        )
-    } else {
-        ("sh", "bash", &[])
-    };
-
-    let dest = versi_core::temp_script_path(label, extension)
+    let dest = versi_core::temp_script_path(label)
         .map_err(|error| BackendError::install_failed("create temp script", error.to_string()))?;
     let result = async {
         versi_core::download_github_install_script(owner, repo, script_path, &dest)
@@ -72,10 +60,8 @@ pub async fn run_github_install_script(
                     format!("failed to download installer script from GitHub: {error}"),
                 )
             })?;
-        Command::new(program)
-            .args(args)
+        Command::new("bash")
             .arg(&dest)
-            .hide_window()
             .status()
             .await
             .map_err(BackendError::from)
@@ -95,24 +81,15 @@ pub async fn run_github_install_script(
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::process::ExitStatusExt;
     use std::process::{ExitStatus, Output};
 
     use super::command_output_to_result;
     use crate::BackendError;
 
     fn output(code: i32, stdout: &[u8], stderr: &[u8]) -> Output {
-        #[cfg(unix)]
-        let status = {
-            use std::os::unix::process::ExitStatusExt;
-            ExitStatus::from_raw(code << 8)
-        };
-        #[cfg(windows)]
-        let status = {
-            use std::os::windows::process::ExitStatusExt;
-            ExitStatus::from_raw(code.unsigned_abs())
-        };
         Output {
-            status,
+            status: ExitStatus::from_raw(code << 8),
             stdout: stdout.to_vec(),
             stderr: stderr.to_vec(),
         }

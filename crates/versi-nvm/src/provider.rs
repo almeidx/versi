@@ -7,25 +7,19 @@ use versi_backend::{
 };
 
 use crate::backend::NvmBackend;
-use crate::detection::{detect_nvm, install_nvm};
+use crate::detection::detect_nvm;
 
 pub struct NvmProvider;
 
-/// Inverse of [`detect_nvm`]: `data_dir` identifies nvm-sh, a lone `path`
-/// identifies nvm-windows, and an empty detection assumes the default nvm-sh
+/// Inverse of [`detect_nvm`]; an empty detection assumes the default nvm
 /// location. That path ends up quoted in shell startup files, where `~` would
 /// not expand, so it is spelled out.
 fn backend_from_detection(detection: &BackendDetection) -> NvmBackend {
-    match (&detection.data_dir, &detection.path) {
-        (Some(nvm_dir), _) => NvmBackend::Unix {
-            nvm_dir: nvm_dir.clone(),
-        },
-        (None, Some(nvm_exe)) => NvmBackend::Windows {
-            nvm_exe: nvm_exe.clone(),
-        },
-        (None, None) => NvmBackend::Unix {
-            nvm_dir: dirs::home_dir().unwrap_or_default().join(".nvm"),
-        },
+    NvmBackend {
+        nvm_dir: detection
+            .data_dir
+            .clone()
+            .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".nvm")),
     }
 }
 
@@ -48,21 +42,16 @@ impl BackendProvider for NvmProvider {
     }
 
     async fn install_backend(&self) -> Result<(), BackendError> {
-        install_nvm().await
+        versi_backend::run_github_install_script("nvm-sh", "nvm", "install.sh", "nvm-install").await
     }
 
     async fn check_for_update(
         &self,
         client: &reqwest::Client,
         current_version: &str,
-        detection: &BackendDetection,
+        _detection: &BackendDetection,
     ) -> Result<Option<BackendUpdate>, BackendError> {
-        let repo = match (&detection.data_dir, &detection.path) {
-            (None, Some(_)) => "coreybutler/nvm-windows",
-            _ => "nvm-sh/nvm",
-        };
-
-        versi_core::check_github_backend_update(client, repo, current_version)
+        versi_core::check_github_backend_update(client, "nvm-sh/nvm", current_version)
             .await
             .map_err(|error| BackendError::NetworkError {
                 operation: "nvm update check",
@@ -81,33 +70,21 @@ mod tests {
 
     use versi_backend::BackendDetection;
 
-    use super::{NvmBackend, backend_from_detection};
-
-    fn detection(path: Option<&str>, data_dir: Option<&str>) -> BackendDetection {
-        BackendDetection {
-            path: path.map(PathBuf::from),
-            version: None,
-            data_dir: data_dir.map(PathBuf::from),
-        }
-    }
+    use super::backend_from_detection;
 
     #[test]
-    fn backend_variant_follows_detection_shape() {
-        let unix = detection(Some("/home/user/.nvm"), Some("/home/user/.nvm"));
-        assert!(matches!(
-            backend_from_detection(&unix),
-            NvmBackend::Unix { nvm_dir } if nvm_dir == Path::new("/home/user/.nvm")
-        ));
+    fn backend_uses_detected_dir_or_the_default_location() {
+        let detected = BackendDetection {
+            path: Some(PathBuf::from("/opt/nvm")),
+            version: None,
+            data_dir: Some(PathBuf::from("/opt/nvm")),
+        };
+        assert_eq!(
+            backend_from_detection(&detected).nvm_dir,
+            Path::new("/opt/nvm")
+        );
 
-        let windows = detection(Some("C:\\nvm\\nvm.exe"), None);
-        assert!(matches!(
-            backend_from_detection(&windows),
-            NvmBackend::Windows { nvm_exe } if nvm_exe == Path::new("C:\\nvm\\nvm.exe")
-        ));
-
-        assert!(matches!(
-            backend_from_detection(&detection(None, None)),
-            NvmBackend::Unix { nvm_dir } if nvm_dir.is_absolute() && nvm_dir.ends_with(".nvm")
-        ));
+        let default_dir = backend_from_detection(&BackendDetection::default()).nvm_dir;
+        assert!(default_dir.is_absolute() && default_dir.ends_with(".nvm"));
     }
 }

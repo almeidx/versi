@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use log::{debug, info, warn};
@@ -97,15 +98,11 @@ pub(super) fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), AutoUpdate
                 AutoUpdateError::io_with_path("failed to extract archive entry", &out_path, &error)
             })?;
 
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Some(mode) = entry.unix_mode() {
-                    let _ = std::fs::set_permissions(
-                        &out_path,
-                        std::fs::Permissions::from_mode(mode & 0o777),
-                    );
-                }
+            if let Some(mode) = entry.unix_mode() {
+                let _ = std::fs::set_permissions(
+                    &out_path,
+                    std::fs::Permissions::from_mode(mode & 0o777),
+                );
             }
         }
     }

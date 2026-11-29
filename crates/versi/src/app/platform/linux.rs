@@ -44,7 +44,7 @@ async fn emit_badge_update(connection: &zbus::Connection, visible: bool) -> zbus
             "com.canonical.Unity.LauncherEntry",
             "Update",
             &(
-                format!("application://{}", versi_platform::DESKTOP_ENTRY_FILENAME),
+                format!("application://{}", versi_core::DESKTOP_ENTRY_FILENAME),
                 props,
             ),
         )
@@ -64,7 +64,7 @@ pub(crate) fn set_launch_at_login(enable: bool) -> io::Result<()> {
     let autostart_dir = dirs::config_dir()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config directory"))?
         .join("autostart");
-    let desktop_path = autostart_dir.join(versi_platform::DESKTOP_ENTRY_FILENAME);
+    let desktop_path = autostart_dir.join(versi_core::DESKTOP_ENTRY_FILENAME);
 
     if !enable {
         return match std::fs::remove_file(&desktop_path) {

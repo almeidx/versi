@@ -55,15 +55,14 @@ pub enum UpdateError {
 }
 
 fn asset_name(version: &str) -> Option<String> {
-    let (platform, extension) = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => ("macos-arm64", "zip"),
-        ("macos", "x86_64") => ("macos-x64", "zip"),
-        ("linux", "x86_64") => ("linux-x64", "zip"),
-        ("linux", "aarch64") => ("linux-arm64", "zip"),
-        ("windows", "x86_64") => ("windows-x64", "msi"),
+    let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "macos-arm64",
+        ("macos", "x86_64") => "macos-x64",
+        ("linux", "x86_64") => "linux-x64",
+        ("linux", "aarch64") => "linux-arm64",
         _ => return None,
     };
-    Some(format!("versi-{version}-{platform}.{extension}"))
+    Some(format!("versi-{version}-{platform}.zip"))
 }
 
 async fn fetch_latest_release(

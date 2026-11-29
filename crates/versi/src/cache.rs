@@ -9,8 +9,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use versi_backend::RemoteVersion;
-use versi_core::{ReleaseSchedule, SecurityAdvisory, VersionMeta};
-use versi_platform::AppPaths;
+use versi_core::{AppPaths, ReleaseSchedule, SecurityAdvisory, VersionMeta};
 
 use crate::fs_utils::quarantine_invalid_file;
 
@@ -19,7 +18,7 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
     #[error("failed to resolve app paths: {0}")]
-    Paths(#[from] versi_platform::AppPathsError),
+    Paths(#[from] versi_core::AppPathsError),
     #[error("cache file I/O failed: {0}")]
     Io(#[from] std::io::Error),
     #[error("invalid cache file: {0}")]
@@ -111,7 +110,7 @@ impl CacheSnapshot {
         })?;
 
         // Write beside the cache and rename over it, so a crash never leaves
-        // a partial file. The handle is closed before the rename for Windows.
+        // a partial file.
         let tmp_path = path.with_extension(format!("{}.tmp", std::process::id()));
         let written = std::fs::File::create(&tmp_path)
             .and_then(|mut file| {

@@ -1,5 +1,3 @@
-#![windows_subsystem = "windows"]
-
 use iced::window;
 
 mod app;
@@ -19,8 +17,6 @@ mod theme;
 mod tray;
 mod version_query;
 mod views;
-#[cfg(windows)]
-mod windows_window;
 
 #[cfg(test)]
 mod test_fixtures;
@@ -28,17 +24,14 @@ mod test_fixtures;
 fn main() -> iced::Result {
     let _instance_guard = match single_instance::SingleInstance::acquire() {
         Ok(guard) => guard,
-        Err(single_instance::AcquireError::AlreadyRunning) => {
-            single_instance::bring_existing_window_to_front();
-            return Ok(());
-        }
+        Err(single_instance::AcquireError::AlreadyRunning) => return Ok(()),
         Err(error) => {
             eprintln!("Error: failed to acquire single-instance lock: {error}");
             std::process::exit(1);
         }
     };
 
-    if let Err(e) = versi_platform::AppPaths::new() {
+    if let Err(e) = versi_core::AppPaths::new() {
         eprintln!(
             "Error: {e}. Versi cannot determine where to store its data. Please ensure your system environment is configured correctly."
         );
@@ -49,12 +42,6 @@ fn main() -> iced::Result {
     logging::init_logging(settings.debug_logging);
 
     log::info!("Versi {} starting", env!("CARGO_PKG_VERSION"));
-
-    #[cfg(windows)]
-    if std::env::var_os("WGPU_POWER_PREF").is_none() {
-        // SAFETY: no other threads exist yet; the tray and iced threads start later.
-        unsafe { std::env::set_var("WGPU_POWER_PREF", "low") };
-    }
 
     #[cfg(target_os = "linux")]
     {
@@ -75,7 +62,7 @@ fn main() -> iced::Result {
 
     #[cfg(target_os = "linux")]
     let platform_specific = window::settings::PlatformSpecific {
-        application_id: versi_platform::APP_ID.to_string(),
+        application_id: versi_core::APP_ID.to_string(),
         ..Default::default()
     };
     #[cfg(not(target_os = "linux"))]

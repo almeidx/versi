@@ -17,12 +17,6 @@ pub enum UpdateProgress {
     Applying,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApplyResult {
-    RestartRequired,
-    ExitForInstaller,
-}
-
 #[derive(Debug, Error)]
 pub enum AutoUpdateError {
     #[error("{context}: {source}")]
@@ -87,8 +81,8 @@ pub async fn download_and_apply(
     download_url: &str,
     expected_sha256: Option<&str>,
     progress: mpsc::Sender<UpdateProgress>,
-) -> Result<ApplyResult, AutoUpdateError> {
-    let cache_dir = versi_platform::AppPaths::new()
+) -> Result<(), AutoUpdateError> {
+    let cache_dir = crate::AppPaths::new()
         .map_err(|error| AutoUpdateError::Platform {
             context: "failed to resolve app paths",
             details: error.to_string(),
@@ -112,15 +106,6 @@ pub async fn download_and_apply(
     info!("Downloading update from {download_url}");
     download::download_file(client, download_url, &download_path, &progress).await?;
     extract::verify_download_checksum(expected_sha256, file_name, &download_path)?;
-
-    let is_msi = Path::new(file_name)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"));
-    if is_msi {
-        let _ = progress.send(UpdateProgress::Applying).await;
-        let _ = temp_dir.keep();
-        return apply::apply_msi(&download_path);
-    }
 
     let _ = progress.send(UpdateProgress::Extracting).await;
     let extract_dir = temp_dir.path().join("extracted");

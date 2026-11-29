@@ -1,7 +1,3 @@
-//! Native application paths and process-spawning behaviour.
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 
 use thiserror::Error;
@@ -9,31 +5,6 @@ use thiserror::Error;
 pub const APP_ID: &str = "dev.almeidx.versi";
 pub const DESKTOP_ENTRY_FILENAME: &str = "dev.almeidx.versi.desktop";
 pub const LAUNCHAGENT_PLIST_FILENAME: &str = "dev.almeidx.versi.plist";
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-/// Keeps a spawned console program from opening a window on Windows; a no-op
-/// elsewhere.
-pub trait HideWindow {
-    fn hide_window(&mut self) -> &mut Self;
-}
-
-impl HideWindow for tokio::process::Command {
-    fn hide_window(&mut self) -> &mut Self {
-        #[cfg(windows)]
-        self.creation_flags(CREATE_NO_WINDOW);
-        self
-    }
-}
-
-impl HideWindow for std::process::Command {
-    fn hide_window(&mut self) -> &mut Self {
-        #[cfg(windows)]
-        self.creation_flags(CREATE_NO_WINDOW);
-        self
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum AppPathsError {

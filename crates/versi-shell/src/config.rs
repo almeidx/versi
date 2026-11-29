@@ -249,11 +249,11 @@ mod tests {
     fn with_flags_preserves_line_endings() {
         assert_eq!(
             with_flags(
-                "# profile\r\nfnm env --use-on-cd | Out-String | Invoke-Expression\r\n\r\nunix line\nlast",
+                "# profile\r\neval \"$(fnm env --use-on-cd)\"\r\n\r\nunix line\nlast",
                 "fnm env",
                 &options(false, true)
             ),
-            "# profile\r\nfnm env --resolve-engines | Out-String | Invoke-Expression\r\n\r\nunix line\nlast"
+            "# profile\r\neval \"$(fnm env --resolve-engines)\"\r\n\r\nunix line\nlast"
         );
     }
 }

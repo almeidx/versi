@@ -3,7 +3,6 @@ use crate::detect::ShellType;
 use std::sync::Arc;
 use tokio::process::Command;
 use versi_backend::ShellInitOptions;
-use versi_platform::HideWindow;
 
 #[derive(Debug, Clone)]
 pub enum VerificationResult {
@@ -40,19 +39,14 @@ pub async fn verify_shell_config(
 
 /// Whether the backend binary runs from a fresh shell of the given type.
 async fn functional_test(shell_type: ShellType, backend_binary: &str) -> bool {
-    let (shell, flags): (_, &[&str]) = match shell_type {
-        ShellType::Bash => ("bash", &["-i", "-c"]),
-        ShellType::Zsh => ("zsh", &["-i", "-c"]),
-        ShellType::Fish => ("fish", &["-c"]),
-        ShellType::PowerShell if which::which("pwsh").is_ok() => ("pwsh", &["-Command"]),
-        ShellType::PowerShell => ("powershell", &["-Command"]),
-        ShellType::Cmd => return false,
+    let flags: &[&str] = match shell_type {
+        ShellType::Bash | ShellType::Zsh => &["-i", "-c"],
+        ShellType::Fish => &["-c"],
     };
 
-    Command::new(shell)
+    Command::new(shell_type.shell_arg())
         .args(flags)
         .arg(format!("{backend_binary} --version"))
-        .hide_window()
         .output()
         .await
         .is_ok_and(|output| output.status.success())

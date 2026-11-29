@@ -30,7 +30,6 @@ Download the latest release for your platform from the [Releases](https://github
 | --------------------- | ----------------------- |
 | macOS (Apple Silicon) | `versi-macos-arm64.zip` |
 | macOS (Intel)         | `versi-macos-x64.zip`   |
-| Windows (x64)         | `versi-windows-x64.msi` |
 | Linux (x64)           | `versi-linux-x64.zip`   |
 | Linux (ARM64)         | `versi-linux-arm64.zip` |
 
@@ -52,12 +51,6 @@ Manual install:
   xattr -cr "/Applications/Versi.app"
   ```
   Or right-click the app and choose "Open".
-
-### Windows Installation
-
-1. Download `versi-windows-x64.msi`.
-2. Run the installer.
-3. Launch Versi from the Start Menu.
 
 ### Linux Installation
 

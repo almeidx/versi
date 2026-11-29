@@ -7,7 +7,7 @@ use iced::Task;
 use iced::futures::SinkExt;
 use log::info;
 
-use versi_core::auto_update::{ApplyResult, UpdateProgress};
+use versi_core::auto_update::UpdateProgress;
 
 use crate::error::AppError;
 use crate::message::Message;
@@ -101,18 +101,13 @@ impl Versi {
         }
     }
 
-    pub(super) fn handle_app_update_complete(
-        &mut self,
-        result: Result<ApplyResult, AppError>,
-    ) -> Task<Message> {
+    pub(super) fn handle_app_update_complete(&mut self, result: Result<(), AppError>) {
         if let AppState::Main(state) = &mut self.state {
             state.app_update_state = match result {
-                Ok(ApplyResult::RestartRequired) => AppUpdateState::RestartRequired,
-                Ok(ApplyResult::ExitForInstaller) => return iced::exit(),
+                Ok(()) => AppUpdateState::RestartRequired,
                 Err(error) => AppUpdateState::Failed(error),
             };
         }
-        Task::none()
     }
 
     pub(super) fn handle_restart_app(&mut self) -> Task<Message> {

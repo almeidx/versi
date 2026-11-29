@@ -2,7 +2,7 @@ use std::path::Path;
 
 use log::info;
 
-use super::{ApplyResult, AutoUpdateError};
+use super::AutoUpdateError;
 
 #[cfg(target_os = "linux")]
 const TRUSTED_CP_PATHS: &[&str] = &["/usr/bin/cp", "/bin/cp"];
@@ -10,7 +10,7 @@ const TRUSTED_CP_PATHS: &[&str] = &["/usr/bin/cp", "/bin/cp"];
 const TRUSTED_CHMOD_PATHS: &[&str] = &["/usr/bin/chmod", "/bin/chmod"];
 
 #[cfg(target_os = "macos")]
-pub(super) fn apply_update(extract_dir: &Path) -> Result<ApplyResult, AutoUpdateError> {
+pub(super) fn apply_update(extract_dir: &Path) -> Result<(), AutoUpdateError> {
     let new_app = find_app_bundle(extract_dir)?;
     let current_bundle = current_app_bundle()?;
     let old_bundle = current_bundle.with_extension("app.old");
@@ -49,7 +49,7 @@ pub(super) fn apply_update(extract_dir: &Path) -> Result<ApplyResult, AutoUpdate
         .output();
 
     info!("macOS update applied successfully");
-    Ok(ApplyResult::RestartRequired)
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -130,7 +130,7 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), AutoUpdateError> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn apply_update(extract_dir: &Path) -> Result<ApplyResult, AutoUpdateError> {
+pub(super) fn apply_update(extract_dir: &Path) -> Result<(), AutoUpdateError> {
     let new_binary = extract_dir.join("versi");
     if !new_binary.exists() {
         return Err(AutoUpdateError::Invalid(
@@ -149,7 +149,7 @@ pub(super) fn apply_update(extract_dir: &Path) -> Result<ApplyResult, AutoUpdate
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755));
             info!("Linux update applied successfully");
-            Ok(ApplyResult::RestartRequired)
+            Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
             info!("Permission denied, trying pkexec for elevated replacement");
@@ -164,7 +164,7 @@ fn apply_update_with_pkexec(
     new_binary: &Path,
     target: &Path,
     trusted_checksum: &str,
-) -> Result<ApplyResult, AutoUpdateError> {
+) -> Result<(), AutoUpdateError> {
     let current_checksum = super::extract::sha256_file(new_binary)?;
     if current_checksum != trusted_checksum {
         return Err(AutoUpdateError::Invalid(
@@ -199,7 +199,7 @@ fn apply_update_with_pkexec(
         .status();
 
     info!("Linux update applied via pkexec");
-    Ok(ApplyResult::RestartRequired)
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -218,31 +218,6 @@ fn privileged_command_path<'a>(
         })
 }
 
-#[cfg(target_os = "windows")]
-pub(super) fn apply_update(_extract_dir: &Path) -> Result<ApplyResult, AutoUpdateError> {
-    Err(AutoUpdateError::Invalid(
-        "Non-MSI update path is not supported on Windows".to_string(),
-    ))
-}
-
-#[cfg(target_os = "windows")]
-pub(super) fn apply_msi(msi_path: &Path) -> Result<ApplyResult, AutoUpdateError> {
-    info!("Launching MSI installer: {}", msi_path.display());
-    std::process::Command::new("msiexec")
-        .args(["/i", &msi_path.to_string_lossy(), "/passive"])
-        .spawn()
-        .map_err(|error| AutoUpdateError::io("failed to launch MSI installer", error))?;
-
-    Ok(ApplyResult::ExitForInstaller)
-}
-
-#[cfg(not(target_os = "windows"))]
-pub(super) fn apply_msi(_msi_path: &Path) -> Result<ApplyResult, AutoUpdateError> {
-    Err(AutoUpdateError::Invalid(
-        "MSI installation is only supported on Windows".to_string(),
-    ))
-}
-
 #[cfg(target_os = "macos")]
 /// Restart the current application bundle.
 ///
@@ -257,7 +232,7 @@ pub fn restart_app() -> Result<(), AutoUpdateError> {
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 /// Restart the current executable.
 ///
 /// # Errors
@@ -267,10 +242,9 @@ pub fn restart_app() -> Result<(), AutoUpdateError> {
     let exe = std::env::current_exe()
         .map_err(|error| AutoUpdateError::io("failed to get current executable", error))?;
 
-    // On Linux, after self_replace, /proc/self/exe points to the old deleted inode
+    // After self_replace, /proc/self/exe points to the old deleted inode
     // and current_exe() returns a path with " (deleted)" appended.
     // Strip it to get the actual path where the new binary was placed.
-    #[cfg(target_os = "linux")]
     let exe = {
         let path_str = exe.to_string_lossy();
         if path_str.ends_with(" (deleted)") {
@@ -301,7 +275,7 @@ pub fn cleanup_old_app_bundle() {
         }
     }
 
-    let Ok(paths) = versi_platform::AppPaths::new() else {
+    let Ok(paths) = crate::AppPaths::new() else {
         return;
     };
     let cache_dir = paths.cache_dir;

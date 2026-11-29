@@ -2,14 +2,14 @@ use std::fs::{File, TryLockError};
 use std::path::Path;
 
 use thiserror::Error;
-use versi_platform::AppPaths;
+use versi_core::AppPaths;
 
 #[derive(Debug, Error)]
 pub enum AcquireError {
     #[error("another Versi instance is already running")]
     AlreadyRunning,
     #[error("failed to resolve application paths: {0}")]
-    Paths(#[from] versi_platform::AppPathsError),
+    Paths(#[from] versi_core::AppPathsError),
     #[error("failed to lock the instance file: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -38,26 +38,6 @@ impl SingleInstance {
             Ok(()) => Ok(Self { _lock_file: file }),
             Err(TryLockError::WouldBlock) => Err(AcquireError::AlreadyRunning),
             Err(TryLockError::Error(error)) => Err(error.into()),
-        }
-    }
-}
-
-/// Only Windows lets one process raise another's window.
-pub fn bring_existing_window_to_front() {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SW_RESTORE, SetForegroundWindow, ShowWindow,
-        };
-
-        // SAFETY: `find_versi_window` returns a HWND owned by the system.
-        // `ShowWindow`/`SetForegroundWindow` are invoked only when a handle is
-        // found.
-        unsafe {
-            if let Some(hwnd) = crate::windows_window::find_versi_window() {
-                ShowWindow(hwnd, SW_RESTORE);
-                SetForegroundWindow(hwnd);
-            }
         }
     }
 }

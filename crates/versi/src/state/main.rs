@@ -334,16 +334,9 @@ pub enum NetworkStatus {
 }
 
 fn native_platform() -> &'static str {
-    #[cfg(target_os = "windows")]
-    {
-        "win32"
-    }
-    #[cfg(target_os = "macos")]
-    {
+    if cfg!(target_os = "macos") {
         "darwin"
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
+    } else {
         "linux"
     }
 }

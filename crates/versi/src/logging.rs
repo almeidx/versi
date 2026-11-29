@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use simplelog::{CombinedLogger, ConfigBuilder, LevelFilter, SharedLogger, WriteLogger};
-use versi_platform::AppPaths;
+use versi_core::AppPaths;
 
 const MAX_LOG_SIZE: u64 = 5 * 1024 * 1024;
 

@@ -7,7 +7,6 @@ members = [
     "crates/versi-fnm",
     "crates/versi-nvm",
     "crates/versi-shell",
-    "crates/versi-platform",
 ]
 
 [workspace.package]

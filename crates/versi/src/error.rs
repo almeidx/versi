@@ -76,7 +76,7 @@ pub enum AppError {
     },
     #[error("No shell config file path found for {shell}")]
     ShellConfigPathNotFound { shell: &'static str },
-    #[error("{shell} shell is not supported")]
+    #[error("{shell} is not supported by this version manager")]
     ShellNotSupported { shell: &'static str },
     #[error("{shell} shell {action} failed: {details}")]
     ShellConfigFailed {

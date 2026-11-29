@@ -2,7 +2,8 @@
 
 Versi is a native Rust/Iced application for managing Node.js versions through
 the fnm and nvm backends. The Cargo workspace separates the GUI, backend
-contracts, backend implementations, shell integration, and platform support.
+contracts, backend implementations, shell integration, and shared core logic.
+Linux and macOS are the supported platforms.
 
 Use `README.md` for build/setup instructions and the workspace manifests for
 current dependencies. Keep this file focused on architectural contracts that
@@ -11,15 +12,14 @@ are easy to break across crates.
 ## Workspace boundaries
 
 - `crates/versi-backend` defines `BackendProvider`, `VersionManager`, and shared
-  backend types. GUI, shell, and platform code must depend on these abstractions,
-  not a concrete backend crate.
+  backend types. GUI and shell code must depend on these abstractions, not a
+  concrete backend crate.
 - `crates/versi-{fnm,nvm}` contain backend-specific detection, commands,
   parsing, and update behavior.
 - `crates/versi-shell` owns shell detection, configuration, and verification.
   Keep it parameterized by backend-specific labels, markers, and binaries.
-- `crates/versi-platform` owns native paths and command behavior.
-- `crates/versi-core` owns backend-independent remote metadata and application
-  update logic.
+- `crates/versi-core` owns backend-independent remote metadata, application
+  update logic, and the application's identifiers and data paths.
 - `crates/versi` owns the Iced application. State lives under `state/`, events
   in `message.rs`, the single `update` match in `app/update.rs` with handlers
   under `app/`, rendering under `views/`, and every colour and widget style in

@@ -160,7 +160,7 @@ pub enum Message {
     },
     AppUpdateExtracting,
     AppUpdateApplying,
-    AppUpdateComplete(Box<Result<versi_core::auto_update::ApplyResult, AppError>>),
+    AppUpdateComplete(Box<Result<(), AppError>>),
     RestartApp,
     BackendUpdateChecked(Box<Result<Option<BackendUpdate>, AppError>>),
     OpenBackendUpdate,

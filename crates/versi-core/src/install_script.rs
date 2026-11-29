@@ -1,3 +1,4 @@
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -52,16 +53,16 @@ struct GitHubFileContent {
     content: Option<String>,
 }
 
-/// Create a temporary script file with a unique, unpredictable name.
+/// Create a temporary `.sh` script file with a unique, unpredictable name.
 ///
 /// Uses `tempfile::Builder` with `O_EXCL` semantics to prevent symlink attacks.
 ///
 /// # Errors
 /// Returns an error if the temp file cannot be created.
-pub fn temp_script_path(prefix: &str, ext: &str) -> Result<PathBuf, InstallScriptError> {
+pub fn temp_script_path(prefix: &str) -> Result<PathBuf, InstallScriptError> {
     let named = tempfile::Builder::new()
         .prefix(prefix)
-        .suffix(&format!(".{ext}"))
+        .suffix(".sh")
         .tempfile()
         .map_err(InstallScriptError::TempFile)?;
     let (_, path) = named
@@ -163,16 +164,12 @@ pub async fn download_github_install_script(
             source,
         })?;
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o700)).map_err(
-            |source| InstallScriptError::SetPermissions {
-                path: dest.display().to_string(),
-                source,
-            },
-        )?;
-    }
+    std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o700)).map_err(|source| {
+        InstallScriptError::SetPermissions {
+            path: dest.display().to_string(),
+            source,
+        }
+    })?;
 
     Ok(())
 }

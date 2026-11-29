@@ -66,16 +66,8 @@ fn common_fnm_paths() -> Vec<PathBuf> {
             paths.push(PathBuf::from("/opt/homebrew/bin/fnm"));
         }
 
-        if cfg!(unix) {
-            paths.push(PathBuf::from("/usr/local/bin/fnm"));
-            paths.push(PathBuf::from("/usr/bin/fnm"));
-        }
-
-        if cfg!(windows)
-            && let Some(local_app_data) = dirs::data_local_dir()
-        {
-            paths.push(local_app_data.join("fnm").join("fnm.exe"));
-        }
+        paths.push(PathBuf::from("/usr/local/bin/fnm"));
+        paths.push(PathBuf::from("/usr/bin/fnm"));
     }
 
     paths

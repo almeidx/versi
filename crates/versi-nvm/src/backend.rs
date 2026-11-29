@@ -9,37 +9,24 @@ use versi_backend::{
     BackendError, InstallProgress, InstalledVersion, ManagerCapabilities, RemoteVersion,
     ShellInitOptions, VersionManager, command_output_to_result, sanitize_terminal_text,
 };
-use versi_platform::HideWindow;
 
-use crate::version::{
-    parse_unix_installed, parse_unix_remote, parse_windows_installed, parse_windows_remote,
-};
+use crate::version::{parse_installed_versions, parse_remote_versions};
 
-/// An nvm installation: nvm-sh sourced from `nvm_dir`, or the nvm-windows
-/// executable.
+/// An nvm installation, sourced from `nvm_dir`.
 #[derive(Debug, Clone)]
-pub enum NvmBackend {
-    Unix { nvm_dir: PathBuf },
-    Windows { nvm_exe: PathBuf },
+pub struct NvmBackend {
+    pub nvm_dir: PathBuf,
 }
 
 impl NvmBackend {
     async fn execute(&self, nvm_args: &[&str]) -> Result<String, BackendError> {
-        let mut cmd = match self {
-            Self::Unix { nvm_dir } => {
-                let script = "[ -s \"$NVM_DIR/nvm.sh\" ] && \\. \"$NVM_DIR/nvm.sh\"; nvm \"$@\"";
-                let mut cmd = Command::new("bash");
-                cmd.args(["-c", script, "bash"])
-                    .env("NVM_DIR", nvm_dir)
-                    .env("TERM", "dumb")
-                    .env("NO_COLOR", "1");
-                cmd
-            }
-            Self::Windows { nvm_exe } => Command::new(nvm_exe),
-        };
-        let output = cmd
+        let script = "[ -s \"$NVM_DIR/nvm.sh\" ] && \\. \"$NVM_DIR/nvm.sh\"; nvm \"$@\"";
+        let output = Command::new("bash")
+            .args(["-c", script, "bash"])
+            .env("NVM_DIR", &self.nvm_dir)
+            .env("TERM", "dumb")
+            .env("NO_COLOR", "1")
             .args(nvm_args)
-            .hide_window()
             .kill_on_drop(true)
             .output()
             .await?;
@@ -49,10 +36,7 @@ impl NvmBackend {
 
     /// The version of the nvm tool itself.
     pub(crate) async fn version(&self) -> Result<String, BackendError> {
-        match self {
-            Self::Unix { .. } => self.execute(&["--version"]).await,
-            Self::Windows { .. } => self.execute(&["version"]).await,
-        }
+        self.execute(&["--version"]).await
     }
 }
 
@@ -69,20 +53,13 @@ impl VersionManager for NvmBackend {
     async fn list_installed(&self) -> Result<Vec<InstalledVersion>, BackendError> {
         debug!("nvm: listing installed versions");
         let output = self.execute(&["list"]).await?;
-        Ok(match self {
-            Self::Unix { .. } => parse_unix_installed(&output),
-            Self::Windows { .. } => parse_windows_installed(&output),
-        })
+        Ok(parse_installed_versions(&output))
     }
 
     async fn list_remote(&self) -> Result<Vec<RemoteVersion>, BackendError> {
         debug!("nvm: listing remote versions");
-        Ok(match self {
-            Self::Unix { .. } => parse_unix_remote(&self.execute(&["ls-remote"]).await?),
-            Self::Windows { .. } => {
-                parse_windows_remote(&self.execute(&["list", "available"]).await?)
-            }
-        })
+        let output = self.execute(&["ls-remote"]).await?;
+        Ok(parse_remote_versions(&output))
     }
 
     async fn install(
@@ -103,20 +80,35 @@ impl VersionManager for NvmBackend {
 
     async fn set_default(&self, version: &str) -> Result<(), BackendError> {
         info!("nvm: setting default version to {version}");
-        match self {
-            Self::Unix { .. } => self.execute(&["alias", "default", version]).await?,
-            Self::Windows { .. } => self.execute(&["use", version]).await?,
-        };
+        self.execute(&["alias", "default", version]).await?;
         Ok(())
     }
 
-    fn shell_init_command(&self, _shell: &str, _options: &ShellInitOptions) -> Option<String> {
-        match self {
-            Self::Unix { nvm_dir } => Some(format!(
+    /// nvm is a POSIX shell function; fish cannot source it, so there is no line to write.
+    fn shell_init_command(&self, shell: &str, _options: &ShellInitOptions) -> Option<String> {
+        matches!(shell, "bash" | "zsh").then(|| {
+            format!(
                 "export NVM_DIR=\"{}\" && [ -s \"$NVM_DIR/nvm.sh\" ] && \\. \"$NVM_DIR/nvm.sh\"",
-                nvm_dir.display()
-            )),
-            Self::Windows { .. } => None,
-        }
+                self.nvm_dir.display()
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_init_command_exists_only_for_shells_that_can_source_nvm() {
+        let backend = NvmBackend {
+            nvm_dir: PathBuf::from("/home/user/.nvm"),
+        };
+        let options = ShellInitOptions::default();
+
+        let bash = backend.shell_init_command("bash", &options);
+        assert!(bash.is_some_and(|line| line.contains("NVM_DIR=\"/home/user/.nvm\"")));
+        assert!(backend.shell_init_command("zsh", &options).is_some());
+        assert_eq!(backend.shell_init_command("fish", &options), None);
     }
 }

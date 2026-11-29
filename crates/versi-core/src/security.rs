@@ -167,7 +167,6 @@ mod tests {
 
         assert!(advisory.affects_version_on_platform("v22.21.1", "linux"));
         assert!(advisory.affects_version_on_platform("v22.21.1", "LINUX"));
-        assert!(advisory.affects_version_on_platform("v22.21.1", "win32"));
         assert!(!advisory.affects_version_on_platform("v22.21.1", "darwin"));
     }
 
@@ -183,6 +182,6 @@ mod tests {
         let adv = advisory("22.x", "^22.22.0", &[]);
 
         assert!(adv.affects_version_on_platform("v22.21.0", "darwin"));
-        assert!(adv.affects_version_on_platform("v22.21.0", "win32"));
+        assert!(adv.affects_version_on_platform("v22.21.0", "linux"));
     }
 }

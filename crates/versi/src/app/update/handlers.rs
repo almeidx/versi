@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use iced::Task;
-use versi_platform::AppPaths;
+use versi_core::AppPaths;
 
 use crate::message::Message;
 use crate::settings::{AppUpdateBehavior, ShellOptions};

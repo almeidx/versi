@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use versi_platform::AppPaths;
+use versi_core::AppPaths;
 
 use crate::backend_kind::BackendKind;
 use crate::fs_utils::quarantine_invalid_file;
@@ -155,7 +155,6 @@ impl AppSettings {
 
     fn save_to_path(&self, settings_path: &Path) -> Result<(), std::io::Error> {
         let content = serde_json::to_vec_pretty(self)?;
-        #[cfg(unix)]
         let parent = settings_path.parent().ok_or_else(|| {
             std::io::Error::other("settings path does not have a parent directory")
         })?;
@@ -176,7 +175,6 @@ impl AppSettings {
             return Err(error);
         }
 
-        #[cfg(unix)]
         if let Ok(dir_handle) = std::fs::File::open(parent) {
             let _ = dir_handle.sync_all();
         }

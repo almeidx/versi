@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use std::fs;
 use std::path::Path;
 
@@ -45,7 +43,7 @@ async fn nvm_install_set_default_and_uninstall_roundtrip() {
         .detect()
         .await
         .data_dir
-        .expect("nvm integration test requires a Unix-style NVM_DIR");
+        .expect("nvm integration test requires an installed nvm");
 
     // nvm requires its scripts and helper binaries. Copy only required entries.
     let temp_dir = tempdir().expect("create isolated nvm dir");
@@ -57,7 +55,7 @@ async fn nvm_install_set_default_and_uninstall_roundtrip() {
             copy_recursive(&source, &nvm_dir.join(name));
         }
     }
-    let backend = NvmBackend::Unix { nvm_dir };
+    let backend = NvmBackend { nvm_dir };
 
     let version = std::env::var("VERSI_IT_NODE_VERSION").unwrap_or_else(|_| "v20.11.1".to_string());
     let expected: NodeVersion = version

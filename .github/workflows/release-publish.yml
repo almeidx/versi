@@ -168,68 +168,9 @@ jobs:
           name: versi-linux-arm64
           path: dist/versi-${{ needs.version.outputs.version }}-linux-arm64.zip
 
-  build-windows:
-    name: Build Windows (x64)
-    needs: version
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: windows-x64
-          cache-on-failure: true
-
-      - name: Build
-        run: cargo build --release --target x86_64-pc-windows-msvc
-
-      - name: Create MSI installer
-        run: |
-          $VERSION = "${{ needs.version.outputs.version }}"
-
-          # Convert semantic version to MSI-compatible numeric version
-          # MSI requires format X.X.X where each part is 0-65535
-          # 0.1.2-alpha.11 -> 0.1.211 (patch*100 + prerelease)
-          # 0.1.2 -> 0.1.299 (patch*100 + 99 for stable release)
-          if ($VERSION -match '^(\d+)\.(\d+)\.(\d+)-(?:alpha|beta|rc)\.(\d+)$') {
-              $major = $Matches[1]
-              $minor = $Matches[2]
-              $patch = [int]$Matches[3]
-              $prerelease = [int]$Matches[4]
-              $MSI_VERSION = "$major.$minor.$($patch * 100 + $prerelease)"
-          } elseif ($VERSION -match '^(\d+)\.(\d+)\.(\d+)$') {
-              $major = $Matches[1]
-              $minor = $Matches[2]
-              $patch = [int]$Matches[3]
-              $MSI_VERSION = "$major.$minor.$($patch * 100 + 99)"
-          } else {
-              $MSI_VERSION = $VERSION
-          }
-
-          Write-Host "Semantic version: $VERSION"
-          Write-Host "MSI version: $MSI_VERSION"
-
-          dotnet tool install --global wix --version 4.0.5
-          wix extension add WixToolset.UI.wixext/4.0.5
-          (Get-Content wix/main.wxs) -replace 'VERSION_PLACEHOLDER', $MSI_VERSION | Set-Content wix/main.wxs
-          mkdir dist
-          wix build wix/main.wxs -ext WixToolset.UI.wixext -o "dist/versi-${VERSION}-windows-x64.msi"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: versi-windows-x64
-          path: dist/versi-${{ needs.version.outputs.version }}-windows-x64.msi
-
   release:
     name: Create Tag & Release
-    needs: [version, build-macos, build-linux-x64, build-linux-arm64, build-windows]
+    needs: [version, build-macos, build-linux-x64, build-linux-arm64]
     runs-on: ubuntu-latest
     permissions:
       contents: write

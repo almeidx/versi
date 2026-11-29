@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use std::fs;
 use std::path::PathBuf;
 
@@ -58,7 +56,7 @@ fn mock_backend() -> (TempDir, NvmBackend, PathBuf) {
     let nvm_dir = tempdir().expect("create mock nvm dir");
     fs::write(nvm_dir.path().join("nvm.sh"), MOCK_NVM_SH).expect("write mock nvm script");
     let log_path = nvm_dir.path().join("nvm.log");
-    let backend = NvmBackend::Unix {
+    let backend = NvmBackend {
         nvm_dir: nvm_dir.path().to_path_buf(),
     };
 

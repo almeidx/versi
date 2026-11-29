@@ -44,7 +44,7 @@ pub struct SettingsModalState {
 
 impl Default for SettingsModalState {
     fn default() -> Self {
-        let log_file_path = versi_platform::AppPaths::new()
+        let log_file_path = versi_core::AppPaths::new()
             .map_or_default(|paths| paths.log_file().to_string_lossy().to_string());
         Self {
             shell_statuses: Vec::new(),

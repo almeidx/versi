@@ -12,7 +12,6 @@ use versi_backend::{
     ShellInitOptions, VersionManager, combine_error_output, command_output_to_result,
     sanitize_terminal_text,
 };
-use versi_core::HideWindow;
 
 use crate::version::{parse_installed_versions, parse_remote_versions};
 
@@ -34,7 +33,7 @@ impl FnmBackend {
             debug!("Setting FNM_DIR={}", dir.display());
             cmd.env("FNM_DIR", dir);
         }
-        cmd.kill_on_drop(true).hide_window();
+        cmd.kill_on_drop(true);
     }
 
     async fn execute(&self, args: &[&str]) -> Result<String, BackendError> {
@@ -63,7 +62,7 @@ impl FnmBackend {
     /// Build the install command, and report whether fnm's progress output
     /// arrives on stdout (through the `script` TTY wrapper) or on stderr.
     fn install_command(&self, version: &str) -> (Command, bool) {
-        let use_tty_wrapper = cfg!(unix) && which::which("script").is_ok();
+        let use_tty_wrapper = which::which("script").is_ok();
         info!("fnm: installing version {version} (TTY progress wrapper: {use_tty_wrapper})");
         let install_args = ["install", version, "--progress", "always"];
 
@@ -315,7 +314,6 @@ impl VersionManager for FnmBackend {
         match shell {
             "bash" | "zsh" => Some(format!("eval \"$({env})\"")),
             "fish" => Some(format!("{env} | source")),
-            "powershell" | "pwsh" => Some(format!("{env} | Out-String | Invoke-Expression")),
             _ => None,
         }
     }
@@ -356,12 +354,7 @@ mod tests {
             Some("fnm env --corepack-enabled | source")
         );
 
-        let options = ShellInitOptions::default();
-        assert_eq!(
-            shell_init_command("pwsh", &options).as_deref(),
-            Some("fnm env | Out-String | Invoke-Expression")
-        );
-        assert_eq!(shell_init_command("nu", &options), None);
+        assert_eq!(shell_init_command("nu", &ShellInitOptions::default()), None);
     }
 
     #[test]

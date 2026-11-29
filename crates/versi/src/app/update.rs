@@ -334,7 +334,10 @@ impl Versi {
                 self.handle_app_update_applying();
                 Task::none()
             }
-            Message::AppUpdateComplete(result) => self.handle_app_update_complete(*result),
+            Message::AppUpdateComplete(result) => {
+                self.handle_app_update_complete(*result);
+                Task::none()
+            }
             Message::RestartApp => self.handle_restart_app(),
             Message::BackendUpdateChecked(result) => {
                 self.handle_backend_update_checked(*result);
@@ -382,7 +385,7 @@ impl Versi {
             self.handle_check_shell_setup(),
             Task::perform(
                 async {
-                    let log_path = versi_platform::AppPaths::new().ok()?.log_file();
+                    let log_path = versi_core::AppPaths::new().ok()?.log_file();
                     std::fs::metadata(&log_path).ok().map(|m| m.len())
                 },
                 Message::LogFileStatsLoaded,

@@ -42,7 +42,7 @@ pub(crate) fn set_launch_at_login(enable: bool) -> io::Result<()> {
     let agents_dir = dirs::home_dir()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home directory"))?
         .join("Library/LaunchAgents");
-    let plist_path = agents_dir.join(versi_platform::LAUNCHAGENT_PLIST_FILENAME);
+    let plist_path = agents_dir.join(versi_core::LAUNCHAGENT_PLIST_FILENAME);
 
     if !enable {
         return match std::fs::remove_file(&plist_path) {
@@ -64,7 +64,7 @@ pub(crate) fn set_launch_at_login(enable: bool) -> io::Result<()> {
         None => format!("<string>{}</string>", escape_xml(&exe.to_string_lossy())),
     };
 
-    let app_id = versi_platform::APP_ID;
+    let app_id = versi_core::APP_ID;
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

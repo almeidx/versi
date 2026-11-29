@@ -114,7 +114,6 @@ fn update_flags_without_changes_does_not_rewrite_the_file() {
     assert_eq!(modified(&config_path), written_at);
 }
 
-#[cfg(unix)]
 #[test]
 fn configure_keeps_a_symlinked_config_and_its_permissions() {
     use std::os::unix::fs::PermissionsExt;
