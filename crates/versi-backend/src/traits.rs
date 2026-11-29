@@ -1,57 +1,33 @@
-use std::path::PathBuf;
+use std::fmt::Debug;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 
-use versi_core::BackendUpdate;
-
 use crate::error::BackendError;
+use crate::shell::{ShellFlag, ShellType};
 use crate::types::{InstalledVersion, RemoteVersion};
 
-/// Where a backend was found; `path` is `None` when it is not installed.
-#[derive(Debug, Clone, Default)]
-pub struct BackendDetection {
-    pub path: Option<PathBuf>,
+#[derive(Debug, Clone)]
+pub struct DetectedBackend {
+    /// The version of the backend tool itself, when it could be read.
     pub version: Option<String>,
-    pub data_dir: Option<PathBuf>,
+    pub manager: Arc<dyn VersionManager>,
 }
 
 #[async_trait]
 pub trait BackendProvider: Send + Sync {
+    /// The backend's command, which is also how settings refer to it.
     fn name(&self) -> &'static str;
     /// Shown in the UI and written as the comment above the shell init line.
     fn display_name(&self) -> &'static str;
-    fn shell_config_marker(&self) -> &'static str;
-    async fn detect(&self) -> BackendDetection;
-    async fn install_backend(&self) -> Result<(), BackendError>;
-    async fn check_for_update(
-        &self,
-        client: &reqwest::Client,
-        current_version: &str,
-        detection: &BackendDetection,
-    ) -> Result<Option<BackendUpdate>, BackendError>;
-    fn create_manager(&self, detection: &BackendDetection) -> Arc<dyn VersionManager>;
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent facts about a backend, not a state"
-)]
-pub struct ManagerCapabilities {
-    pub supports_auto_switch: bool,
-    pub supports_corepack: bool,
-    pub supports_resolve_engines: bool,
-    /// The backend holds one Node.js version: installing another replaces it.
-    pub single_version: bool,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct ShellInitOptions {
-    pub use_on_cd: bool,
-    pub resolve_engines: bool,
-    pub corepack_enabled: bool,
+    /// The GitHub repository (`owner/name`) that publishes the backend's releases.
+    fn release_repo(&self) -> &'static str;
+    async fn detect(&self) -> Option<DetectedBackend>;
+    /// The backend where `install_backend` puts it, for setting up a shell before it has been
+    /// detected.
+    fn default_manager(&self) -> Arc<dyn VersionManager>;
+    async fn install_backend(&self, client: &reqwest::Client) -> Result<(), BackendError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,10 +41,11 @@ pub enum InstallProgress {
 }
 
 #[async_trait]
-pub trait VersionManager: Send + Sync {
-    fn name(&self) -> &'static str;
-
-    fn capabilities(&self) -> ManagerCapabilities;
+pub trait VersionManager: Send + Sync + Debug {
+    /// Whether the backend holds one Node.js version, so that installing another replaces it.
+    fn single_version(&self) -> bool {
+        false
+    }
 
     async fn list_installed(&self) -> Result<Vec<InstalledVersion>, BackendError>;
 
@@ -86,5 +63,16 @@ pub trait VersionManager: Send + Sync {
 
     async fn set_default(&self, version: &str) -> Result<(), BackendError>;
 
-    fn shell_init_command(&self, shell: &str, options: &ShellInitOptions) -> Option<String>;
+    /// Text that identifies the backend's init line in a shell config file; every
+    /// `shell_init_command` contains it.
+    fn shell_config_marker(&self) -> &'static str;
+
+    /// The line that initializes the backend in `shell`, without any of its `shell_flags`;
+    /// `None` when the backend cannot be used from that shell.
+    fn shell_init_command(&self, shell: ShellType) -> Option<String>;
+
+    /// The optional flags of the init line, each written right after the marker.
+    fn shell_flags(&self) -> &'static [ShellFlag] {
+        &[]
+    }
 }

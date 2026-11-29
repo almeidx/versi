@@ -1,7 +1,8 @@
-use serde::{Deserialize, Serialize};
+use versi_backend::BackendProvider;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// The version managers Versi can drive. Everything that enumerates backends goes through
+/// [`BackendKind::ALL`], and everything backend-specific through [`BackendKind::provider`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BackendKind {
     Fnm,
     Nvm,
@@ -9,23 +10,23 @@ pub enum BackendKind {
 }
 
 impl BackendKind {
+    pub const ALL: [Self; 3] = [Self::Fnm, Self::Nvm, Self::Pnpm];
     pub const DEFAULT: Self = Self::Fnm;
 
-    pub const fn as_str(self) -> &'static str {
+    pub fn provider(self) -> &'static dyn BackendProvider {
         match self {
-            Self::Fnm => "fnm",
-            Self::Nvm => "nvm",
-            Self::Pnpm => "pnpm",
+            Self::Fnm => &versi_fnm::FnmProvider,
+            Self::Nvm => &versi_nvm::NvmProvider,
+            Self::Pnpm => &versi_pnpm::PnpmProvider,
         }
     }
 
+    pub fn as_str(self) -> &'static str {
+        self.provider().name()
+    }
+
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "fnm" => Some(Self::Fnm),
-            "nvm" => Some(Self::Nvm),
-            "pnpm" => Some(Self::Pnpm),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
     }
 }
 
@@ -35,25 +36,8 @@ impl std::fmt::Display for BackendKind {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use versi_backend::BackendProvider;
-
-    use super::BackendKind;
-
-    #[test]
-    fn provider_names_map_to_their_backend_kind() {
-        assert_eq!(
-            BackendKind::from_name(versi_fnm::FnmProvider.name()),
-            Some(BackendKind::Fnm)
-        );
-        assert_eq!(
-            BackendKind::from_name(versi_nvm::NvmProvider.name()),
-            Some(BackendKind::Nvm)
-        );
-        assert_eq!(
-            BackendKind::from_name(versi_pnpm::PnpmProvider.name()),
-            Some(BackendKind::Pnpm)
-        );
+impl serde::Serialize for BackendKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
     }
 }

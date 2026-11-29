@@ -7,7 +7,7 @@ use iced::widget::{
 };
 use iced::{Background, Border, Color, Shadow, Theme, Vector, color};
 
-pub const RADIUS: f32 = 5.0;
+const RADIUS: f32 = 5.0;
 pub const TEXT: f32 = 13.0;
 pub const TEXT_SMALL: f32 = 12.0;
 pub const TEXT_TINY: f32 = 11.0;
@@ -276,11 +276,8 @@ fn button_style(background: Option<Color>, text_color: Color, border: Border) ->
 
 /// The standard push button.
 pub fn push(theme: &Theme, status: button::Status) -> button::Style {
-    push_with_text(theme, status, theme.palette().text)
-}
-
-fn push_with_text(theme: &Theme, status: button::Status, text_color: Color) -> button::Style {
     let c = colors(theme);
+    let text_color = theme.palette().text;
     match status {
         button::Status::Active => {
             button_style(Some(c.control), text_color, border(c.control_border))

@@ -1,25 +1,29 @@
 use semver::Version;
 use serde::Deserialize;
-use thiserror::Error;
 
-use crate::http::{USER_AGENT, error_body_snippet};
+use crate::http::{FetchError, get_json};
 
-const GITHUB_REPO: &str = "almeidx/versi";
+/// Versi's own repository on GitHub, as `owner/name`.
+pub const GITHUB_REPO: &str = "almeidx/versi";
 
 #[derive(Debug, Clone)]
 pub struct AppUpdate {
-    pub current_version: String,
     pub latest_version: String,
     pub release_url: String,
-    pub release_notes: Option<String>,
-    pub download_url: Option<String>,
-    pub download_size: Option<u64>,
-    pub download_sha256: Option<String>,
+    /// The package for this platform, when the release has one with a digest to verify it.
+    pub download: Option<UpdateDownload>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateDownload {
+    pub url: String,
+    pub size: u64,
+    /// Lowercase hex.
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone)]
 pub struct BackendUpdate {
-    pub current_version: String,
     pub latest_version: String,
     pub release_url: String,
 }
@@ -36,22 +40,8 @@ struct GitHubAsset {
 struct GitHubRelease {
     tag_name: String,
     html_url: String,
-    body: Option<String>,
     #[serde(default)]
     assets: Vec<GitHubAsset>,
-}
-
-#[derive(Debug, Error)]
-pub enum UpdateError {
-    #[error("failed to check for app update: {0}")]
-    Request(#[source] reqwest::Error),
-    #[error("app update check failed with HTTP {status}{body_snippet}")]
-    HttpStatus {
-        status: reqwest::StatusCode,
-        body_snippet: String,
-    },
-    #[error("failed to parse app update response: {0}")]
-    Parse(#[source] reqwest::Error),
 }
 
 fn asset_name(version: &str) -> Option<String> {
@@ -65,109 +55,68 @@ fn asset_name(version: &str) -> Option<String> {
     Some(format!("versi-{version}-{platform}.zip"))
 }
 
-async fn fetch_latest_release(
-    client: &reqwest::Client,
-    repo: &str,
-) -> Result<reqwest::Response, UpdateError> {
-    client
-        .get(format!(
-            "https://api.github.com/repos/{repo}/releases/latest"
-        ))
-        .header("User-Agent", USER_AGENT)
-        .send()
-        .await
-        .map_err(UpdateError::Request)
+async fn latest_release(client: &reqwest::Client, repo: &str) -> Result<GitHubRelease, FetchError> {
+    get_json(
+        client,
+        &format!("https://api.github.com/repos/{repo}/releases/latest"),
+    )
+    .await
 }
 
 /// Check GitHub releases for a newer Versi version.
 ///
 /// # Errors
-/// Returns an error when the update API request fails or the release response
-/// cannot be parsed.
+/// Returns an error when the latest release cannot be fetched or parsed.
 pub async fn check_for_update(
     client: &reqwest::Client,
     current_version: &str,
-) -> Result<Option<AppUpdate>, UpdateError> {
-    let response = fetch_latest_release(client, GITHUB_REPO).await?;
-
-    let status = response.status();
-    if !status.is_success() {
-        return Err(UpdateError::HttpStatus {
-            status,
-            body_snippet: error_body_snippet(response).await,
-        });
-    }
-
-    let release: GitHubRelease = response.json().await.map_err(UpdateError::Parse)?;
-
-    let latest = release
-        .tag_name
-        .strip_prefix('v')
-        .unwrap_or(&release.tag_name);
-    let current = current_version.strip_prefix('v').unwrap_or(current_version);
-
-    if !is_newer_version(latest, current) {
+) -> Result<Option<AppUpdate>, FetchError> {
+    let release = latest_release(client, GITHUB_REPO).await?;
+    let latest = without_v(&release.tag_name);
+    if !is_newer_version(latest, current_version) {
         return Ok(None);
     }
 
-    // The download is only offered together with a digest to verify it against.
     let download = asset_name(latest)
         .and_then(|expected| release.assets.iter().find(|asset| asset.name == expected))
-        .and_then(|asset| Some((asset, parse_sha256_digest(asset.digest.as_deref()?)?)));
+        .and_then(|asset| {
+            Some(UpdateDownload {
+                url: asset.browser_download_url.clone(),
+                size: asset.size,
+                sha256: parse_sha256_digest(asset.digest.as_deref()?)?,
+            })
+        });
 
     Ok(Some(AppUpdate {
-        current_version: current.to_string(),
         latest_version: latest.to_string(),
-        download_url: download
-            .as_ref()
-            .map(|(asset, _)| asset.browser_download_url.clone()),
-        download_size: download.as_ref().map(|(asset, _)| asset.size),
-        download_sha256: download.map(|(_, digest)| digest),
         release_url: release.html_url,
-        release_notes: release.body,
+        download,
     }))
 }
 
-/// Fetch the latest GitHub release for a backend's repository and return
-/// update metadata when a newer version is available.
-///
-/// A non-success status (e.g. rate-limited or repo not found) is treated as
-/// "no update available" rather than a failure.
+/// Check the latest GitHub release of a backend's repository (`owner/name`) for a version newer
+/// than `current_version`.
 ///
 /// # Errors
-/// Returns an error when the HTTP request itself fails or the successful
-/// response body cannot be deserialized.
+/// Returns an error when the latest release cannot be fetched or parsed.
 pub async fn check_github_backend_update(
     client: &reqwest::Client,
     repo: &str,
     current_version: &str,
-) -> Result<Option<BackendUpdate>, UpdateError> {
-    let response = fetch_latest_release(client, repo).await?;
+) -> Result<Option<BackendUpdate>, FetchError> {
+    let release = latest_release(client, repo).await?;
+    let latest = without_v(&release.tag_name);
 
-    if !response.status().is_success() {
-        return Ok(None);
-    }
-
-    let release = response.json().await.map_err(UpdateError::Parse)?;
-
-    Ok(backend_update_from_release(release, current_version))
+    Ok(
+        is_newer_version(latest, current_version).then(|| BackendUpdate {
+            latest_version: latest.to_string(),
+            release_url: release.html_url,
+        }),
+    )
 }
 
-fn backend_update_from_release(
-    release: GitHubRelease,
-    current_version: &str,
-) -> Option<BackendUpdate> {
-    let latest = release
-        .tag_name
-        .strip_prefix('v')
-        .unwrap_or(&release.tag_name);
-    let current = current_version.strip_prefix('v').unwrap_or(current_version);
-
-    is_newer_version(latest, current).then(|| BackendUpdate {
-        current_version: current.to_string(),
-        latest_version: latest.to_string(),
-        release_url: release.html_url,
-    })
+fn without_v(version: &str) -> &str {
+    version.strip_prefix('v').unwrap_or(version)
 }
 
 fn is_newer_version(latest: &str, current: &str) -> bool {
@@ -177,9 +126,10 @@ fn is_newer_version(latest: &str, current: &str) -> bool {
     }
 }
 
-/// Parses a semver version, also accepting a missing minor or patch component
+/// Parses a semver version, also accepting a `v` prefix and a missing minor or patch component
 /// (`1`, `1.2-beta`).
 fn parse_semver(version: &str) -> Option<Version> {
+    let version = without_v(version);
     if let Ok(parsed) = Version::parse(version) {
         return Some(parsed);
     }
@@ -213,15 +163,6 @@ fn parse_sha256_digest(digest: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn release(tag_name: &str) -> GitHubRelease {
-        GitHubRelease {
-            tag_name: tag_name.to_string(),
-            html_url: "https://example.com".to_string(),
-            body: None,
-            assets: vec![],
-        }
-    }
-
     #[test]
     fn version_comparison() {
         assert!(is_newer_version("1.0.1", "1.0.0"));
@@ -230,7 +171,9 @@ mod tests {
         assert!(is_newer_version("1.2", "1.1.9"));
         assert!(is_newer_version("1", "0.99.0"));
         assert!(is_newer_version("1.0.0", "1.0.0-beta.2"));
+        assert!(is_newer_version("v3.0.0", "v2.0.0"));
         assert!(!is_newer_version("1.0.0", "1.0.0"));
+        assert!(!is_newer_version("v1.5.0", "1.5.0"));
         assert!(!is_newer_version("1.2", "1.2.0"));
         assert!(!is_newer_version("1.0.0-beta.2", "1.0.0-beta.10"));
         assert!(!is_newer_version("1.0.0", "1.0.1"));
@@ -238,22 +181,13 @@ mod tests {
         assert!(!is_newer_version("nightly", "1.0.0"));
         assert!(!is_newer_version("1.0.0", "nightly"));
         assert!(!is_newer_version("rc-test", "abc"));
+        assert!(!is_newer_version("1.2.3.4", "1.0.0"));
+        assert!(is_newer_version("2-rc.1", "1.9.0"));
+        assert!(!is_newer_version("2-rc.1", "2.0.0"));
     }
 
     #[test]
-    fn parse_semver_preserves_prerelease_suffix() {
-        let v = parse_semver("2-rc.1").unwrap();
-        assert_eq!((v.major, v.minor, v.patch), (2, 0, 0));
-        assert!(!v.pre.is_empty());
-    }
-
-    #[test]
-    fn parse_semver_rejects_too_many_parts() {
-        assert!(parse_semver("1.2.3.4").is_none());
-    }
-
-    #[test]
-    fn parse_sha256_digest_lowercases_output() {
+    fn parse_sha256_digest_accepts_only_full_sha256_hex_and_lowercases_it() {
         let parsed = parse_sha256_digest(
             "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         );
@@ -261,25 +195,10 @@ mod tests {
             parsed.as_deref(),
             Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         );
-    }
 
-    #[test]
-    fn parse_sha256_digest_rejects_invalid_values() {
         assert!(parse_sha256_digest("sha1:abc").is_none());
         assert!(parse_sha256_digest("sha256:not-hex").is_none());
         assert!(parse_sha256_digest("sha256:abcd").is_none());
         assert!(parse_sha256_digest("sha256").is_none());
-    }
-
-    #[test]
-    fn backend_update_from_release_returns_none_when_same() {
-        assert!(backend_update_from_release(release("v1.5.0"), "1.5.0").is_none());
-    }
-
-    #[test]
-    fn backend_update_from_release_strips_v_prefix_from_both_sides() {
-        let info = backend_update_from_release(release("v3.0.0"), "v2.0.0").unwrap();
-        assert_eq!(info.current_version, "2.0.0");
-        assert_eq!(info.latest_version, "3.0.0");
     }
 }

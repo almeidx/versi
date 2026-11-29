@@ -8,23 +8,49 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use versi_backend::{
-    BackendError, InstallProgress, InstalledVersion, ManagerCapabilities, RemoteVersion,
-    ShellInitOptions, VersionManager, combine_error_output, command_output_to_result,
-    sanitize_terminal_text,
+    BackendError, InstallProgress, InstalledVersion, RemoteVersion, ShellFlag, ShellType,
+    VersionManager, combine_error_output, command_output_to_result, sanitize_terminal_text,
 };
 
+use crate::detection::{find_fnm, find_fnm_dir};
 use crate::version::{parse_installed_versions, parse_remote_versions};
+
+const SHELL_FLAGS: &[ShellFlag] = &[
+    ShellFlag {
+        key: "use_on_cd",
+        flag: "--use-on-cd",
+        label: "Switch version automatically on cd",
+        default: true,
+    },
+    ShellFlag {
+        key: "resolve_engines",
+        flag: "--resolve-engines",
+        label: "Resolve version from package.json engines",
+        default: false,
+    },
+    ShellFlag {
+        key: "corepack_enabled",
+        flag: "--corepack-enabled",
+        label: "Enable corepack",
+        default: false,
+    },
+];
 
 #[derive(Debug, Clone)]
 pub struct FnmBackend {
-    path: PathBuf,
-    data_dir: Option<PathBuf>,
+    /// The fnm binary.
+    pub path: PathBuf,
+    /// `FNM_DIR`; `None` leaves the choice to fnm.
+    pub data_dir: Option<PathBuf>,
 }
 
 impl FnmBackend {
     #[must_use]
-    pub fn new(path: PathBuf, data_dir: Option<PathBuf>) -> Self {
-        Self { path, data_dir }
+    pub fn detect() -> Option<Self> {
+        Some(Self {
+            path: find_fnm()?,
+            data_dir: find_fnm_dir(),
+        })
     }
 
     /// Apply the settings shared by every process this backend spawns.
@@ -217,19 +243,6 @@ fn parse_size(value: &str, unit: &str) -> Option<u64> {
 
 #[async_trait]
 impl VersionManager for FnmBackend {
-    fn name(&self) -> &'static str {
-        "fnm"
-    }
-
-    fn capabilities(&self) -> ManagerCapabilities {
-        ManagerCapabilities {
-            supports_auto_switch: true,
-            supports_corepack: true,
-            supports_resolve_engines: true,
-            single_version: false,
-        }
-    }
-
     async fn list_installed(&self) -> Result<Vec<InstalledVersion>, BackendError> {
         debug!("fnm: listing installed versions");
         let output = self.execute(&["list"]).await?;
@@ -300,63 +313,29 @@ impl VersionManager for FnmBackend {
         Ok(())
     }
 
-    fn shell_init_command(&self, shell: &str, options: &ShellInitOptions) -> Option<String> {
-        let mut env = String::from("fnm env");
-        for (flag, enabled) in [
-            (" --use-on-cd", options.use_on_cd),
-            (" --resolve-engines", options.resolve_engines),
-            (" --corepack-enabled", options.corepack_enabled),
-        ] {
-            if enabled {
-                env.push_str(flag);
-            }
-        }
+    fn shell_config_marker(&self) -> &'static str {
+        "fnm env"
+    }
 
-        match shell {
-            "bash" | "zsh" => Some(format!("eval \"$({env})\"")),
-            "fish" => Some(format!("{env} | source")),
-            _ => None,
-        }
+    fn shell_init_command(&self, shell: ShellType) -> Option<String> {
+        Some(match shell {
+            ShellType::Bash | ShellType::Zsh => "eval \"$(fnm env)\"".to_string(),
+            ShellType::Fish => "fnm env | source".to_string(),
+        })
+    }
+
+    fn shell_flags(&self) -> &'static [ShellFlag] {
+        SHELL_FLAGS
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use tokio::sync::mpsc;
 
-    use versi_backend::{InstallProgress, ShellInitOptions, VersionManager};
+    use versi_backend::InstallProgress;
 
-    use super::{FnmBackend, InstallProgressParser, parse_download_progress};
-
-    fn shell_init_command(shell: &str, options: &ShellInitOptions) -> Option<String> {
-        FnmBackend::new(PathBuf::from("fnm"), None).shell_init_command(shell, options)
-    }
-
-    #[test]
-    fn shell_init_command_adds_enabled_flags_per_shell() {
-        let options = ShellInitOptions {
-            use_on_cd: true,
-            resolve_engines: true,
-            corepack_enabled: false,
-        };
-        assert_eq!(
-            shell_init_command("bash", &options).as_deref(),
-            Some("eval \"$(fnm env --use-on-cd --resolve-engines)\"")
-        );
-
-        let options = ShellInitOptions {
-            use_on_cd: false,
-            resolve_engines: false,
-            corepack_enabled: true,
-        };
-        assert_eq!(
-            shell_init_command("fish", &options).as_deref(),
-            Some("fnm env --corepack-enabled | source")
-        );
-
-        assert_eq!(shell_init_command("nu", &ShellInitOptions::default()), None);
-    }
+    use super::{InstallProgressParser, parse_download_progress};
 
     #[test]
     fn parse_download_progress_extracts_downloaded_and_total_bytes() {

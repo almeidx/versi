@@ -4,23 +4,24 @@
 //! backend implementations (fnm, nvm, and pnpm) must implement.
 //!
 //! Public API groups:
-//! - `BackendProvider`: detection, install, update checks, and manager creation.
-//! - `VersionManager`: operational backend API (list/install/uninstall/default).
-//! - Shared types: version models and grouping helpers used by the GUI layer.
-//! - Process helpers shared by the backend implementations.
+//! - `BackendProvider`: identity, detection and installation of a backend.
+//! - `VersionManager`: operational backend API (list/install/uninstall/default) and its shell
+//!   integration.
+//! - Shared types: versions, shells and shell-init flags.
+//! - Process and installer helpers shared by the backend implementations.
 
 mod command;
 mod error;
+mod install;
+mod shell;
 mod text;
 mod traits;
 mod types;
 
-pub use command::{combine_error_output, command_output_to_result, run_github_install_script};
+pub use command::{cli_version, combine_error_output, command_output_to_result};
 pub use error::BackendError;
+pub use install::run_github_install_script;
+pub use shell::{ShellFlag, ShellType};
 pub use text::sanitize_terminal_text;
-pub use traits::{
-    BackendDetection, BackendProvider, InstallProgress, ManagerCapabilities, ShellInitOptions,
-    VersionManager,
-};
-pub use types::{InstalledVersion, NodeVersion, RemoteVersion, VersionGroup};
-pub use versi_core::BackendUpdate;
+pub use traits::{BackendProvider, DetectedBackend, InstallProgress, VersionManager};
+pub use types::{InstalledVersion, NodeVersion, RemoteVersion};

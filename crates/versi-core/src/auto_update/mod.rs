@@ -8,9 +8,11 @@ use log::info;
 use thiserror::Error;
 use tokio::sync::mpsc;
 
-pub use apply::{cleanup_old_app_bundle, restart_app};
+pub use apply::{cleanup_leftovers, restart_app};
 
-#[derive(Debug, Clone)]
+use crate::update::UpdateDownload;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateProgress {
     Downloading { downloaded: u64, total: u64 },
     Extracting,
@@ -37,11 +39,6 @@ pub enum AutoUpdateError {
         #[source]
         source: zip::result::ZipError,
     },
-    #[error("{context}: {details}")]
-    Platform {
-        context: &'static str,
-        details: String,
-    },
     #[error("{0}")]
     Invalid(String),
 }
@@ -63,49 +60,41 @@ impl AutoUpdateError {
     }
 }
 
-fn sanitize_asset_name(download_url: &str) -> &str {
-    let raw_name = download_url.rsplit('/').next().unwrap_or("update-download");
-    Path::new(raw_name)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|n| !n.is_empty() && !n.contains(".."))
-        .unwrap_or("update-download")
-}
+/// Names the temporary directories of an update, so leftovers can be told apart from whatever
+/// else is in the cache directory.
+const TEMP_DIR_PREFIX: &str = ".versi-update-";
 
-/// Download and apply a packaged Versi update.
+/// Download and apply a packaged Versi update, working in a temporary directory under
+/// `cache_dir`.
 ///
 /// # Errors
-/// Returns an error when downloading, extracting, or applying the update fails.
+/// Returns an error when downloading, verifying, extracting, or applying the update fails.
 pub async fn download_and_apply(
     client: &reqwest::Client,
-    download_url: &str,
-    expected_sha256: Option<&str>,
+    download: &UpdateDownload,
+    cache_dir: &Path,
     progress: mpsc::Sender<UpdateProgress>,
 ) -> Result<(), AutoUpdateError> {
-    let cache_dir = crate::AppPaths::new()
-        .map_err(|error| AutoUpdateError::Platform {
-            context: "failed to resolve app paths",
-            details: error.to_string(),
-        })?
-        .cache_dir;
-    std::fs::create_dir_all(&cache_dir)
+    std::fs::create_dir_all(cache_dir)
         .map_err(|error| AutoUpdateError::io("failed to create cache directory", error))?;
 
-    let temp_dir = tempfile::tempdir_in(&cache_dir)
+    let temp_dir = tempfile::Builder::new()
+        .prefix(TEMP_DIR_PREFIX)
+        .tempdir_in(cache_dir)
         .map_err(|error| AutoUpdateError::io("failed to create temp directory", error))?;
 
-    if !download_url.starts_with("https://github.com/") {
+    let url = download.url.as_str();
+    if !url.starts_with("https://github.com/") {
         return Err(AutoUpdateError::Invalid(format!(
-            "Refusing to download update from untrusted domain: {download_url}"
+            "Refusing to download update from untrusted domain: {url}"
         )));
     }
 
-    let file_name = sanitize_asset_name(download_url);
-    let download_path = temp_dir.path().join(file_name);
+    let download_path = temp_dir.path().join("update.zip");
 
-    info!("Downloading update from {download_url}");
-    download::download_file(client, download_url, &download_path, &progress).await?;
-    extract::verify_download_checksum(expected_sha256, file_name, &download_path)?;
+    info!("Downloading update from {url}");
+    download::download_file(client, url, &download_path, &progress).await?;
+    extract::verify_download_checksum(&download.sha256, &download_path)?;
 
     let _ = progress.send(UpdateProgress::Extracting).await;
     let extract_dir = temp_dir.path().join("extracted");
@@ -115,29 +104,4 @@ pub async fn download_and_apply(
 
     let _ = progress.send(UpdateProgress::Applying).await;
     apply::apply_update(&extract_dir)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::sanitize_asset_name;
-
-    #[test]
-    fn sanitize_asset_name_extracts_filename_from_url() {
-        assert_eq!(
-            sanitize_asset_name("https://github.com/releases/download/v1.0/versi-macos.zip"),
-            "versi-macos.zip"
-        );
-    }
-
-    #[test]
-    fn sanitize_asset_name_falls_back_for_unusable_names() {
-        assert_eq!(
-            sanitize_asset_name("https://example.com/"),
-            "update-download"
-        );
-        assert_eq!(
-            sanitize_asset_name("https://evil.com/.."),
-            "update-download"
-        );
-    }
 }

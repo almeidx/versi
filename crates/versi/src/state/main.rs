@@ -1,69 +1,86 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use tokio_util::sync::CancellationToken;
-use versi_backend::{
-    BackendDetection, BackendUpdate, InstallProgress, NodeVersion, RemoteVersion, VersionManager,
-};
+use chrono::NaiveDate;
+use versi_backend::{DetectedBackend, InstallProgress, NodeVersion, RemoteVersion, VersionManager};
+use versi_core::auto_update::UpdateProgress;
 use versi_core::{
-    AppUpdate, CachedPreparedAdvisory, ReleaseSchedule, SecurityAdvisory, VersionMeta,
+    AppUpdate, BackendUpdate, CachedPreparedAdvisory, ReleaseSchedule, SecurityAdvisory,
+    VersionMeta,
 };
 
 use crate::backend_kind::BackendKind;
+use crate::cache::CacheSnapshot;
 use crate::error::AppError;
 use crate::version_query;
 
 use super::{
-    Batch, ContextMenu, EnvironmentState, Modal, OperationQueue, Page, SettingsModalState, Toast,
+    Batch, ContextMenu, EnvironmentState, FetchState, Modal, Notice, OperationQueue, Page,
+    ShellSetupState,
 };
 
 pub struct MainState {
+    pub backend_kind: BackendKind,
+    pub backend: Arc<dyn VersionManager>,
+    /// The version of the backend tool itself.
+    pub backend_version: Option<String>,
+    pub detected_backends: Vec<BackendKind>,
+    /// The date that "end-of-life" and the other release phases are judged against.
+    pub today: NaiveDate,
     pub env: EnvironmentState,
     pub available_versions: VersionCache,
+    /// Installed majors that have a newer release, newest major first.
+    pub updates: Vec<Update>,
+    /// Installed versions that are end-of-life or match a security advisory.
+    pub security_findings: HashMap<NodeVersion, VersionSecurityFinding>,
     pub operation_queue: OperationQueue,
     pub batch: Option<Batch>,
     pub install_progress: HashMap<NodeVersion, InstallProgress>,
-    pub toasts: Vec<Toast>,
-    next_toast_id: usize,
+    pub notices: Vec<Notice>,
+    next_notice_id: usize,
     pub modal: Option<Modal>,
     pub search_query: String,
     pub lts_only: bool,
     pub hide_installed: bool,
-    pub backend: Arc<dyn VersionManager>,
     pub app_update: Option<AppUpdate>,
     pub app_update_state: AppUpdateState,
-    pub app_update_check_in_flight: bool,
-    pub app_update_last_checked_at: Option<Instant>,
+    pub app_update_check: FetchState,
     pub backend_update: Option<BackendUpdate>,
+    pub backend_update_check: FetchState,
     pub page: Page,
-    pub settings_state: SettingsModalState,
+    pub shells: ShellSetupState,
+    pub log_file_size: Option<u64>,
     /// The version keyboard actions and the row highlight apply to.
     pub selected: Option<NodeVersion>,
     /// When `selected` was last clicked; a second click soon after opens its details.
     pub selected_at: Option<Instant>,
-    pub backend_name: BackendKind,
-    pub backend_detection: BackendDetection,
-    pub detected_backends: Vec<BackendKind>,
     pub refresh_rotation: f32,
-    /// Installed versions that are end-of-life or match a security advisory.
-    pub security_findings: HashMap<NodeVersion, VersionSecurityFinding>,
     pub context_menu: Option<ContextMenu>,
     pub cursor_position: iced::Point,
+}
+
+/// The newest installed version of a major and the newer release that replaces it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Update {
+    pub from: NodeVersion,
+    pub to: NodeVersion,
 }
 
 #[derive(Debug, Clone, Default)]
 pub enum AppUpdateState {
     #[default]
     Idle,
-    Downloading {
-        downloaded: u64,
-        total: u64,
-    },
-    Extracting,
-    Applying,
+    InProgress(UpdateProgress),
     RestartRequired,
     Failed(AppError),
+}
+
+impl AppUpdateState {
+    /// Whether an update may be started: none is running or waiting for a restart.
+    pub fn can_start(&self) -> bool {
+        matches!(self, Self::Idle | Self::Failed(_))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -75,11 +92,11 @@ pub struct VersionSecurityFinding {
 impl std::fmt::Debug for MainState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MainState")
+            .field("backend_kind", &self.backend_kind)
             .field("env", &self.env)
             .field("operation_queue", &self.operation_queue)
             .field("modal", &self.modal)
             .field("search_query", &self.search_query)
-            .field("backend", &self.backend.name())
             .field("page", &self.page)
             .field("selected", &self.selected)
             .finish_non_exhaustive()
@@ -88,37 +105,41 @@ impl std::fmt::Debug for MainState {
 
 impl MainState {
     pub fn new(
-        backend: Arc<dyn VersionManager>,
-        backend_name: BackendKind,
-        backend_detection: BackendDetection,
+        backend_kind: BackendKind,
+        backend: DetectedBackend,
+        detected_backends: Vec<BackendKind>,
+        today: NaiveDate,
     ) -> Self {
         Self {
-            env: EnvironmentState::new(),
+            backend_kind,
+            backend: backend.manager,
+            backend_version: backend.version,
+            detected_backends,
+            today,
+            env: EnvironmentState::default(),
             available_versions: VersionCache::default(),
-            operation_queue: OperationQueue::new(),
+            updates: Vec::new(),
+            security_findings: HashMap::new(),
+            operation_queue: OperationQueue::default(),
             batch: None,
             install_progress: HashMap::new(),
-            toasts: Vec::new(),
-            next_toast_id: 0,
+            notices: Vec::new(),
+            next_notice_id: 0,
             modal: None,
             search_query: String::new(),
             lts_only: false,
             hide_installed: false,
-            backend,
             app_update: None,
             app_update_state: AppUpdateState::default(),
-            app_update_check_in_flight: false,
-            app_update_last_checked_at: None,
+            app_update_check: FetchState::default(),
             backend_update: None,
+            backend_update_check: FetchState::default(),
             page: Page::default(),
-            settings_state: SettingsModalState::default(),
+            shells: ShellSetupState::default(),
+            log_file_size: None,
             selected: None,
             selected_at: None,
-            backend_name,
-            backend_detection,
-            detected_backends: Vec::new(),
             refresh_rotation: 0.0,
-            security_findings: HashMap::new(),
             context_menu: None,
             cursor_position: iced::Point::ORIGIN,
         }
@@ -126,18 +147,13 @@ impl MainState {
 
     /// Reports a failed operation in the strip above the status bar.
     pub fn report_error(&mut self, message: String) {
-        let id = self.next_toast_id;
-        self.next_toast_id = self.next_toast_id.wrapping_add(1);
-        self.toasts.push(Toast::error(id, message));
+        let id = self.next_notice_id;
+        self.next_notice_id = self.next_notice_id.wrapping_add(1);
+        self.notices.push(Notice::new(id, message));
     }
 
-    pub fn remove_toast(&mut self, id: usize) {
-        self.toasts.retain(|t| t.id != id);
-    }
-
-    /// Call after installed versions, the schedule or the advisories change.
     pub fn recompute_security_findings(&mut self) {
-        let platform = native_platform();
+        let platform = CachedPreparedAdvisory::NATIVE_PLATFORM;
         let prepared = self.available_versions.prepared_advisories.as_ref();
         let schedule = self.available_versions.schedule.as_ref();
 
@@ -154,7 +170,9 @@ impl MainState {
                     .map(|(id, _)| id.clone())
                     .collect();
                 advisory_ids.sort_unstable();
-                let is_eol = schedule.is_some_and(|s| !s.is_active(installed.version.major));
+                let is_eol = schedule.is_some_and(|schedule| {
+                    !schedule.is_active(installed.version.major, self.today)
+                });
 
                 (is_eol || !advisory_ids.is_empty()).then_some((
                     installed.version,
@@ -167,19 +185,31 @@ impl MainState {
             .collect();
     }
 
+    pub fn update_for(&self, major: u32) -> Option<Update> {
+        self.updates
+            .iter()
+            .copied()
+            .find(|update| update.to.major == major)
+    }
+
+    /// Whether the list shows search results instead of the installed versions.
+    pub fn is_searching(&self) -> bool {
+        !self.search_query.trim().is_empty()
+    }
+
     /// The versions the list currently shows, top to bottom.
     pub fn visible_versions(&self) -> Vec<NodeVersion> {
-        if self.search_query.trim().is_empty() {
-            self.env
-                .version_groups
-                .iter()
-                .filter(|group| group.is_expanded)
-                .flat_map(|group| group.versions.iter().map(|installed| installed.version))
-                .collect()
-        } else {
+        if self.is_searching() {
             self.search_results()
                 .into_iter()
                 .map(|remote| remote.version)
+                .collect()
+        } else {
+            self.env
+                .groups()
+                .filter(|group| self.env.is_expanded(group[0].version.major))
+                .flatten()
+                .map(|installed| installed.version)
                 .collect()
         }
     }
@@ -194,135 +224,146 @@ impl MainState {
             .collect()
     }
 
-    pub fn should_check_for_app_updates(&self, interval: Duration) -> bool {
-        if self.app_update_check_in_flight {
-            return false;
-        }
-        self.app_update_last_checked_at
-            .is_none_or(|last_checked_at| {
-                Instant::now().saturating_duration_since(last_checked_at) >= interval
-            })
-    }
-
-    pub fn should_check_for_security_advisories(&self, interval: Duration) -> bool {
-        if self
-            .available_versions
-            .security_fetch
-            .cancel_token
-            .is_some()
-        {
-            return false;
-        }
-
-        self.available_versions
-            .security_last_checked_at
-            .is_none_or(|last_checked_at| {
-                Instant::now().saturating_duration_since(last_checked_at) >= interval
-            })
+    /// Ends the batch, dropping its steps that have not started. Returns how many those were.
+    pub fn cancel_batch(&mut self) -> usize {
+        let Some(batch) = self.batch.take() else {
+            return 0;
+        };
+        self.operation_queue
+            .remove_pending_matching(|pending| batch.remaining.contains(pending))
+            .len()
     }
 }
 
-/// Tracks the request lifecycle for a cancellable async fetch.
-#[derive(Debug, Default)]
-pub struct FetchState {
-    pub request_seq: u64,
-    pub cancel_token: Option<CancellationToken>,
-    pub error: Option<AppError>,
+/// The kinds of data fetched from the network, each with a request lifecycle of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteKind {
+    /// Every Node.js release the backend can install.
+    Versions,
+    Schedule,
+    Metadata,
+    Advisories,
 }
 
-impl FetchState {
-    /// Cancel any in-flight request and start a new one.
-    /// Returns `(cancel_token, request_seq)` for the new request.
-    pub fn start(&mut self) -> (CancellationToken, u64) {
-        if let Some(token) = self.cancel_token.take() {
-            token.cancel();
-        }
-        self.request_seq = self.request_seq.wrapping_add(1);
-        let token = CancellationToken::new();
-        self.cancel_token = Some(token.clone());
-        (token, self.request_seq)
-    }
-
-    /// Check whether a response is still current. If so, clear the cancel
-    /// token and return `true`; otherwise return `false` (stale).
-    pub fn accept(&mut self, request_seq: u64) -> bool {
-        if request_seq != self.request_seq {
-            return false;
-        }
-        self.cancel_token = None;
-        true
-    }
+impl RemoteKind {
+    pub const ALL: [Self; 4] = [
+        Self::Versions,
+        Self::Schedule,
+        Self::Metadata,
+        Self::Advisories,
+    ];
 }
 
+#[derive(Debug, Clone)]
+pub enum RemoteData {
+    Versions(Vec<RemoteVersion>),
+    Schedule(ReleaseSchedule),
+    Metadata(HashMap<String, VersionMeta>),
+    Advisories(HashMap<String, SecurityAdvisory>),
+}
+
+/// The remote data, with what is derived from it and the state of its requests.
 #[derive(Debug, Default)]
 pub struct VersionCache {
     pub versions: Arc<Vec<RemoteVersion>>,
     pub latest_by_major: HashMap<u32, NodeVersion>,
-    pub lts_by_version: HashMap<NodeVersion, String>,
-    pub loading: bool,
-    pub remote: FetchState,
     pub schedule: Option<ReleaseSchedule>,
-    pub schedule_fetch: FetchState,
+    /// Keyed by version, as [`VersionCache::meta`] looks it up.
     pub metadata: Option<Arc<HashMap<String, VersionMeta>>>,
-    pub metadata_fetch: FetchState,
     pub security_advisories: Option<Arc<HashMap<String, SecurityAdvisory>>>,
     pub prepared_advisories: Option<Vec<(String, CachedPreparedAdvisory)>>,
-    pub security_fetch: FetchState,
-    pub security_last_checked_at: Option<Instant>,
+    fetches: [FetchState; RemoteKind::ALL.len()],
 }
 
 impl VersionCache {
-    pub fn set_versions(&mut self, versions: Vec<RemoteVersion>) {
-        self.versions = Arc::new(versions);
-        self.recompute_latest_by_major();
-        self.recompute_lts_by_version();
+    pub fn fetch(&self, kind: RemoteKind) -> &FetchState {
+        &self.fetches[kind as usize]
     }
 
-    fn recompute_latest_by_major(&mut self) {
-        self.latest_by_major.clear();
-        self.latest_by_major.reserve(self.versions.len().min(32));
-        for version in self.versions.iter() {
-            self.latest_by_major
-                .entry(version.version.major)
-                .and_modify(|existing| {
-                    if version.version > *existing {
-                        *existing = version.version;
-                    }
-                })
-                .or_insert_with(|| version.version);
-        }
+    pub fn fetch_mut(&mut self, kind: RemoteKind) -> &mut FetchState {
+        &mut self.fetches[kind as usize]
     }
 
-    fn recompute_lts_by_version(&mut self) {
-        self.lts_by_version.clear();
-        for version in self.versions.iter() {
-            if let Some(codename) = &version.lts_codename {
-                self.lts_by_version
-                    .insert(version.version, codename.clone());
+    pub fn store(&mut self, data: RemoteData) {
+        match data {
+            RemoteData::Versions(versions) => {
+                self.latest_by_major.clear();
+                for remote in &versions {
+                    self.latest_by_major
+                        .entry(remote.version.major)
+                        .and_modify(|latest| *latest = (*latest).max(remote.version))
+                        .or_insert(remote.version);
+                }
+                self.versions = Arc::new(versions);
+            }
+            RemoteData::Schedule(schedule) => self.schedule = Some(schedule),
+            RemoteData::Metadata(metadata) => self.metadata = Some(Arc::new(metadata)),
+            RemoteData::Advisories(advisories) => {
+                self.prepared_advisories = Some(
+                    advisories
+                        .iter()
+                        .map(|(id, advisory)| {
+                            (id.clone(), CachedPreparedAdvisory::from_advisory(advisory))
+                        })
+                        .collect(),
+                );
+                self.security_advisories = Some(Arc::new(advisories));
             }
         }
     }
 
-    pub fn set_security_advisories(&mut self, advisories: Arc<HashMap<String, SecurityAdvisory>>) {
-        let prepared = advisories
+    /// Everything fetched so far, for saving.
+    pub fn snapshot(&self) -> CacheSnapshot {
+        CacheSnapshot {
+            remote_versions: Arc::clone(&self.versions),
+            release_schedule: self.schedule.clone(),
+            version_metadata: self.metadata.clone(),
+            security_advisories: self.security_advisories.clone(),
+        }
+    }
+
+    /// Takes over saved data, to show until the fetches complete.
+    pub fn restore(&mut self, snapshot: CacheSnapshot) {
+        let data = [
+            Some(RemoteData::Versions(Arc::unwrap_or_clone(
+                snapshot.remote_versions,
+            ))),
+            snapshot.release_schedule.map(RemoteData::Schedule),
+            snapshot
+                .version_metadata
+                .map(|metadata| RemoteData::Metadata(Arc::unwrap_or_clone(metadata))),
+            snapshot
+                .security_advisories
+                .map(|advisories| RemoteData::Advisories(Arc::unwrap_or_clone(advisories))),
+        ];
+        for data in data.into_iter().flatten() {
+            self.store(data);
+        }
+    }
+
+    pub fn meta(&self, version: NodeVersion) -> Option<&VersionMeta> {
+        self.metadata.as_ref()?.get(&version.to_string())
+    }
+
+    pub fn lts_codename(&self, version: NodeVersion) -> Option<&str> {
+        self.versions
             .iter()
-            .map(|(id, adv)| (id.clone(), CachedPreparedAdvisory::from_advisory(adv)))
-            .collect();
-        self.security_advisories = Some(advisories);
-        self.prepared_advisories = Some(prepared);
+            .find(|remote| remote.version == version)?
+            .lts_codename
+            .as_deref()
     }
 
     pub fn network_status(&self) -> NetworkStatus {
-        if self.loading {
-            return NetworkStatus::Fetching;
+        let versions = self.fetch(RemoteKind::Versions);
+        if versions.is_loading() {
+            NetworkStatus::Fetching
+        } else if versions.error.is_none() {
+            NetworkStatus::Online
+        } else if self.versions.is_empty() {
+            NetworkStatus::Offline
+        } else {
+            NetworkStatus::Stale
         }
-        if self.remote.error.is_some() {
-            if self.versions.is_empty() {
-                return NetworkStatus::Offline;
-            }
-            return NetworkStatus::Stale;
-        }
-        NetworkStatus::Online
     }
 }
 
@@ -333,103 +374,69 @@ pub enum NetworkStatus {
     Stale,
 }
 
-fn native_platform() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "darwin"
-    } else {
-        "linux"
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-    use std::path::PathBuf;
-    use std::sync::Arc;
-
+    use iced::Task;
     use versi_backend::NodeVersion;
-    use versi_core::SecurityAdvisory;
 
-    use super::{MainState, NetworkStatus, VersionCache};
-    use crate::backend_kind::BackendKind;
-    use crate::test_fixtures::{installed, remote, schedule_with_eol_major};
-
-    fn main_state() -> MainState {
-        let detection = versi_backend::BackendDetection {
-            path: Some(PathBuf::from("fnm")),
-            version: None,
-            data_dir: None,
-        };
-        let backend =
-            versi_backend::BackendProvider::create_manager(&versi_fnm::FnmProvider, &detection);
-        MainState::new(backend, BackendKind::Fnm, detection)
-    }
+    use super::{NetworkStatus, RemoteData, RemoteKind, VersionCache};
+    use crate::error::AppError;
+    use crate::test_fixtures::{
+        advisories, installed, main_state, remote, schedule_with_eol_major,
+    };
 
     #[test]
-    fn set_versions_tracks_latest_release_and_lts_names_per_major() {
+    fn stored_versions_track_the_latest_release_per_major_and_their_lts_names() {
         let mut cache = VersionCache::default();
-        cache.set_versions(vec![
+        cache.store(RemoteData::Versions(vec![
             remote("v22.1.0", None),
             remote("v22.11.0", Some("Jod")),
             remote("v20.18.0", Some("Iron")),
-        ]);
+        ]));
 
         assert_eq!(cache.latest_by_major[&22], NodeVersion::new(22, 11, 0));
-        assert_eq!(cache.lts_by_version[&NodeVersion::new(20, 18, 0)], "Iron");
-        assert!(
-            !cache
-                .lts_by_version
-                .contains_key(&NodeVersion::new(22, 1, 0))
+        assert_eq!(
+            cache.lts_codename(NodeVersion::new(20, 18, 0)),
+            Some("Iron")
         );
+        assert_eq!(cache.lts_codename(NodeVersion::new(22, 1, 0)), None);
+    }
+
+    #[test]
+    fn a_restored_snapshot_gives_back_what_was_stored() {
+        let mut cache = VersionCache::default();
+        cache.store(RemoteData::Versions(vec![remote("v22.11.0", Some("Jod"))]));
+        cache.store(RemoteData::Schedule(schedule_with_eol_major(16)));
+        cache.store(RemoteData::Advisories(advisories("22.x", "^22.5.0")));
+
+        let mut restored = VersionCache::default();
+        restored.restore(cache.snapshot());
+
+        assert_eq!(restored.latest_by_major[&22], NodeVersion::new(22, 11, 0));
+        assert!(restored.schedule.is_some());
+        assert!(restored.metadata.is_none());
+        assert_eq!(restored.prepared_advisories.map(|a| a.len()), Some(1));
     }
 
     #[test]
     fn network_status_distinguishes_no_data_from_stale_data() {
+        let failed = || {
+            Err::<(), _>(AppError::version_fetch_failed(
+                "Remote versions",
+                "offline".to_string(),
+            ))
+        };
         let mut cache = VersionCache::default();
-        cache.remote.error = Some(crate::error::AppError::version_fetch_failed(
-            "Remote versions",
-            "offline",
-        ));
+
+        let _ = cache
+            .fetch_mut(RemoteKind::Versions)
+            .start(|_| Task::<()>::none());
+        assert!(matches!(cache.network_status(), NetworkStatus::Fetching));
+        cache.fetch_mut(RemoteKind::Versions).finish(1, failed());
         assert!(matches!(cache.network_status(), NetworkStatus::Offline));
 
-        cache.set_versions(vec![remote("v22.1.0", None)]);
+        cache.store(RemoteData::Versions(vec![remote("v22.1.0", None)]));
         assert!(matches!(cache.network_status(), NetworkStatus::Stale));
-
-        cache.loading = true;
-        assert!(matches!(cache.network_status(), NetworkStatus::Fetching));
-    }
-
-    #[test]
-    fn security_findings_cover_end_of_life_and_advisory_matches() {
-        let mut state = main_state();
-        state.env.update_versions(vec![
-            installed("v22.3.0", true),
-            installed("v22.9.0", false),
-            installed("v16.20.0", false),
-        ]);
-        state.available_versions.schedule = Some(schedule_with_eol_major(16));
-        state
-            .available_versions
-            .set_security_advisories(Arc::new(HashMap::from([(
-                "163".to_string(),
-                SecurityAdvisory {
-                    cve: vec!["CVE-2099-0001".to_string()],
-                    vulnerable: "22.x".to_string(),
-                    patched: "^22.5.0".to_string(),
-                    severity: String::new(),
-                    reference: String::new(),
-                    description: String::new(),
-                    overview: String::new(),
-                    affected_environments: vec!["all".to_string()],
-                },
-            )])));
-
-        state.recompute_security_findings();
-
-        let findings = &state.security_findings;
-        assert_eq!(findings.len(), 2);
-        assert_eq!(findings[&NodeVersion::new(22, 3, 0)].advisory_ids, ["163"]);
-        assert!(findings[&NodeVersion::new(16, 20, 0)].is_eol);
     }
 
     #[test]
@@ -439,14 +446,14 @@ mod tests {
             installed("v22.3.0", true),
             installed("v20.1.0", false),
         ]);
-        state.env.version_groups[1].is_expanded = false;
+        state.env.collapsed.insert(20);
         assert_eq!(state.visible_versions(), [NodeVersion::new(22, 3, 0)]);
 
-        state.available_versions.set_versions(vec![
+        state.available_versions.store(RemoteData::Versions(vec![
             remote("v22.3.0", Some("Jod")),
             remote("v22.2.0", None),
             remote("v20.1.0", None),
-        ]);
+        ]));
         state.search_query = "22".to_string();
         state.hide_installed = true;
         assert_eq!(state.visible_versions(), [NodeVersion::new(22, 2, 0)]);

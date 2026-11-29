@@ -77,7 +77,6 @@ pub(crate) fn parse_remote_versions(output: &str) -> Vec<RemoteVersion> {
                     .split_once("LTS: ")
                     .and_then(|(_, after)| after.split(')').next())
                     .map(str::to_string),
-                is_latest: rest.contains("Latest LTS"),
             }),
             Err(e) => debug!("Skipping unparseable remote version {version_str:?}: {e}"),
         }
@@ -112,15 +111,15 @@ mod tests {
         let output = "        v18.19.0   (LTS: Hydrogen)\n        v20.11.0   (Latest LTS: Iron)\n        v21.0.0\n";
         let versions: Vec<_> = parse_remote_versions(output)
             .into_iter()
-            .map(|v| (v.version.to_string(), v.lts_codename, v.is_latest))
+            .map(|v| (v.version.to_string(), v.lts_codename))
             .collect();
 
         assert_eq!(
             versions,
             [
-                ("v18.19.0".to_string(), Some("Hydrogen".to_string()), false),
-                ("v20.11.0".to_string(), Some("Iron".to_string()), true),
-                ("v21.0.0".to_string(), None, false),
+                ("v18.19.0".to_string(), Some("Hydrogen".to_string())),
+                ("v20.11.0".to_string(), Some("Iron".to_string())),
+                ("v21.0.0".to_string(), None),
             ]
         );
     }

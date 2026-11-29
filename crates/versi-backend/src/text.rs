@@ -9,7 +9,7 @@ pub fn sanitize_terminal_text(input: &str) -> String {
         match ch {
             '\u{1b}' => {
                 if chars.as_str().starts_with('[') {
-                    // Skip up to and including the final byte of the sequence.
+                    // A CSI sequence ends with its first letter.
                     chars.find(char::is_ascii_alphabetic);
                 }
             }

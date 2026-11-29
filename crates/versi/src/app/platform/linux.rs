@@ -2,6 +2,32 @@ use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use std::sync::{LazyLock, mpsc};
+use std::time::Duration;
+
+/// GTK draws the tray icon and its menu.
+pub(crate) fn init() {
+    if let Err(error) = gtk::init() {
+        log::warn!("Failed to initialize GTK: {error}");
+    }
+}
+
+/// The application id ties the window to the desktop entry, and so to its icon and badge.
+pub(crate) fn window_settings() -> iced::window::settings::PlatformSpecific {
+    iced::window::settings::PlatformSpecific {
+        application_id: versi_core::APP_ID.to_string(),
+        ..Default::default()
+    }
+}
+
+/// How often to call `pump_tray_events` while the tray icon exists.
+pub(crate) const TRAY_TICK: Duration = Duration::from_millis(100);
+
+/// The tray icon and its menu live on GTK, which has no main loop of its own under iced.
+pub(crate) fn pump_tray_events() {
+    while gtk::events_pending() {
+        gtk::main_iteration();
+    }
+}
 
 pub(crate) fn set_update_badge(visible: bool) {
     static SENDER: LazyLock<mpsc::Sender<bool>> = LazyLock::new(|| {

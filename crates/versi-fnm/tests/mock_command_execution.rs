@@ -69,7 +69,11 @@ fn mock_backend() -> (TempDir, FnmBackend, PathBuf) {
     let log_path = temp_dir.path().join("fnm.log");
     write_executable(&fnm_path, MOCK_FNM);
 
-    (temp_dir, FnmBackend::new(fnm_path, None), log_path)
+    let backend = FnmBackend {
+        path: fnm_path,
+        data_dir: None,
+    };
+    (temp_dir, backend, log_path)
 }
 
 #[tokio::test]

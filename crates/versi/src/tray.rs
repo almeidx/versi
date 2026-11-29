@@ -8,7 +8,6 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use versi_backend::{InstalledVersion, NodeVersion};
 
-use crate::message::Message;
 use crate::settings::TrayBehavior;
 
 thread_local! {
@@ -139,17 +138,12 @@ fn parse_menu_event(id: &str) -> Option<TrayMessage> {
     }
 }
 
-/// Rebuilds the menu and tooltip from current state. Linux shows the menu itself and reports no
-/// clicks, so the menu has to be current at all times, not just when it is about to open.
-pub fn refresh(installed: &[InstalledVersion], window_visible: bool) {
+/// Rebuilds the menu and sets the tooltip. Linux shows the menu itself and reports no clicks,
+/// so the menu has to be current at all times, not just when it is about to open.
+pub fn refresh(installed: &[InstalledVersion], window_visible: bool, tooltip: &str) {
     TRAY_ICON.with_borrow(|tray| {
         let Some(tray) = tray else { return };
         tray.set_menu(Some(Box::new(build_menu(installed, window_visible))));
-
-        let tooltip = match installed.iter().find(|entry| entry.is_default) {
-            Some(entry) => format!("Versi - Node {}", entry.version),
-            None => "Versi".to_string(),
-        };
         if let Err(error) = tray.set_tooltip(Some(tooltip)) {
             log::warn!("Failed to update tray tooltip: {error}");
         }
@@ -164,11 +158,11 @@ pub fn show_menu() {
     });
 }
 
-pub fn tray_subscription() -> Subscription<Message> {
+pub fn subscription() -> Subscription<TrayMessage> {
     Subscription::run(|| {
         iced::stream::channel(
             16,
-            |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
+            |mut output: iced::futures::channel::mpsc::Sender<TrayMessage>| async move {
                 let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(16);
 
                 // The handlers run on the tray's thread; a full queue drops the event.
@@ -196,7 +190,7 @@ pub fn tray_subscription() -> Subscription<Message> {
                 }));
 
                 while let Some(message) = event_rx.recv().await {
-                    if output.send(Message::TrayEvent(message)).await.is_err() {
+                    if output.send(message).await.is_err() {
                         break;
                     }
                 }

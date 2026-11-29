@@ -31,7 +31,6 @@ pub(crate) fn parse_remote_versions(output: &str) -> Vec<RemoteVersion> {
                     .strip_prefix('(')
                     .and_then(|s| s.strip_suffix(')'))
                     .map(str::to_string),
-                is_latest: false,
             })
         })
         .collect()

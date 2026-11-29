@@ -14,7 +14,6 @@ pub enum Modal {
     /// Confirms uninstalling exactly `versions`.
     ConfirmRemove {
         title: String,
-        note: Option<&'static str>,
         versions: Vec<NodeVersion>,
     },
     VersionDetail(NodeVersion),

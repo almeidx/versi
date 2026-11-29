@@ -19,12 +19,6 @@ impl From<String> for AppErrorDetail {
     }
 }
 
-impl From<&str> for AppErrorDetail {
-    fn from(value: &str) -> Self {
-        Self::Message(value.to_string())
-    }
-}
-
 impl From<std::io::Error> for AppErrorDetail {
     fn from(error: std::io::Error) -> Self {
         Self::Io {
@@ -43,26 +37,8 @@ impl From<versi_core::auto_update::AutoUpdateError> for AppErrorDetail {
     }
 }
 
-impl From<versi_core::MetadataError> for AppErrorDetail {
-    fn from(error: versi_core::MetadataError) -> Self {
-        Self::Message(error.to_string())
-    }
-}
-
-impl From<versi_core::ScheduleError> for AppErrorDetail {
-    fn from(error: versi_core::ScheduleError) -> Self {
-        Self::Message(error.to_string())
-    }
-}
-
-impl From<versi_core::SecurityAdvisoryError> for AppErrorDetail {
-    fn from(error: versi_core::SecurityAdvisoryError) -> Self {
-        Self::Message(error.to_string())
-    }
-}
-
-impl From<versi_core::UpdateError> for AppErrorDetail {
-    fn from(error: versi_core::UpdateError) -> Self {
+impl From<versi_core::FetchError> for AppErrorDetail {
+    fn from(error: versi_core::FetchError) -> Self {
         Self::Message(error.to_string())
     }
 }
@@ -94,8 +70,6 @@ pub enum AppError {
         operation: &'static str,
         details: AppErrorDetail,
     },
-    #[error("{operation} cancelled")]
-    OperationCancelled { operation: &'static str },
     #[error("Failed to load versions: {details}")]
     EnvironmentLoadFailed { details: AppErrorDetail },
     #[error("{resource} fetch failed: {details}")]
@@ -125,10 +99,6 @@ impl AppError {
             operation,
             details: details.into(),
         }
-    }
-
-    pub fn operation_cancelled(operation: &'static str) -> Self {
-        Self::OperationCancelled { operation }
     }
 
     pub fn environment_load_failed(details: impl Into<AppErrorDetail>) -> Self {

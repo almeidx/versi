@@ -1,18 +1,18 @@
 use tempfile::tempdir;
-use versi_shell::{ShellConfig, ShellInitOptions};
+use versi_shell::ShellConfig;
 
 const MARKER: &str = "fnm env";
 
-fn options(use_on_cd: bool, resolve_engines: bool) -> ShellInitOptions {
-    ShellInitOptions {
-        use_on_cd,
-        resolve_engines,
-        corepack_enabled: false,
-    }
+fn options(use_on_cd: bool, resolve_engines: bool) -> [(&'static str, bool); 3] {
+    [
+        ("--use-on-cd", use_on_cd),
+        ("--resolve-engines", resolve_engines),
+        ("--corepack-enabled", false),
+    ]
 }
 
 #[test]
-fn configure_appends_init_then_updates_its_flags() {
+fn configure_appends_init_with_its_flags_then_updates_them() {
     let temp_dir = tempdir().expect("create temp dir");
     let config_path = temp_dir.path().join(".bashrc");
     std::fs::write(&config_path, "export PATH=$PATH:/usr/local/bin\n").expect("write config");
@@ -20,12 +20,12 @@ fn configure_appends_init_then_updates_its_flags() {
 
     let mut config = ShellConfig::load(config_path.clone()).expect("load config");
     let configured = config
-        .configure(MARKER, &options(false, false), "fnm", Some(init))
+        .configure(MARKER, &options(true, false), "fnm", Some(init))
         .expect("append init");
     assert!(configured);
     assert_eq!(
         std::fs::read_to_string(&config_path).expect("read config"),
-        "export PATH=$PATH:/usr/local/bin\n\n# fnm\neval \"$(fnm env --shell bash)\"\n"
+        "export PATH=$PATH:/usr/local/bin\n\n# fnm\neval \"$(fnm env --use-on-cd --shell bash)\"\n"
     );
 
     let mut config = ShellConfig::load(config_path.clone()).expect("reload config");

@@ -1,6 +1,4 @@
 //! Window lifecycle: open, close, hide-to-tray, and geometry persistence.
-//!
-//! Handles messages: `WindowClose`, `WindowOpened`
 
 use log::info;
 
@@ -8,7 +6,6 @@ use iced::Task;
 
 use crate::message::Message;
 use crate::settings::TrayBehavior;
-use crate::state::AppState;
 use crate::tray;
 
 use super::Versi;
@@ -35,45 +32,33 @@ impl Versi {
         }
     }
 
+    /// Applies a hide that was asked for before the window existed.
     pub(super) fn handle_window_opened(&mut self, id: iced::window::Id) -> Task<Message> {
         self.window_id = Some(id);
-        if self.pending_show {
-            self.pending_show = false;
-            self.show_window()
-        } else if self.pending_minimize {
-            self.pending_minimize = false;
-            self.window_visible = false;
-            self.refresh_tray();
-            Task::batch([Task::done(Message::HideDockIcon), hide_task(id)])
-        } else {
+        if self.window_visible {
             Task::none()
+        } else {
+            Task::batch([Task::done(Message::HideDockIcon), hide_task(id)])
         }
     }
 
-    /// Shows and focuses the window, or defers that until it has opened.
+    /// Shows the window with the installed versions reloaded: they may have changed while it
+    /// was hidden.
     pub(super) fn show_window(&mut self) -> Task<Message> {
-        self.pending_minimize = false;
         self.window_visible = true;
         self.refresh_tray();
 
         let Some(id) = self.window_id else {
-            self.pending_show = true;
             return Task::none();
         };
 
-        let needs_refresh = matches!(&self.state, AppState::Main(state)
-            if state.env.installed_versions.is_empty() && !state.env.loading);
-
         platform::set_dock_visible(true);
-        let mut tasks = vec![
+        Task::batch([
             iced::window::set_mode(id, iced::window::Mode::Windowed),
             iced::window::minimize(id, false),
             iced::window::gain_focus(id),
-        ];
-        if needs_refresh {
-            tasks.push(Task::done(Message::RefreshEnvironment));
-        }
-        Task::batch(tasks)
+            self.handle_refresh_environment(),
+        ])
     }
 
     pub(super) fn hide_window(&mut self) -> Task<Message> {
@@ -87,7 +72,7 @@ impl Versi {
         hide_task(id)
     }
 
-    pub(super) fn save_window_geometry(&mut self) {
+    fn save_window_geometry(&mut self) {
         if let (Some(size), Some(pos)) = (self.window_size, self.window_position) {
             self.settings.window_geometry = Some(crate::settings::WindowGeometry {
                 width: size.width,
@@ -95,7 +80,7 @@ impl Versi {
                 x: pos.x,
                 y: pos.y,
             });
-            self.save_settings_with_log_sync();
+            self.save_settings_now();
         }
     }
 }

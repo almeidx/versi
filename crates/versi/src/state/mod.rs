@@ -1,20 +1,22 @@
 mod batch;
 mod environment;
+mod fetch;
 mod main;
 mod modal;
 mod onboarding;
 mod operations;
+mod shell;
 mod ui;
 
 pub use batch::Batch;
 pub use environment::EnvironmentState;
-pub use main::{AppUpdateState, MainState, NetworkStatus};
+pub use fetch::FetchState;
+pub use main::{AppUpdateState, MainState, NetworkStatus, RemoteData, RemoteKind, Update};
 pub use modal::Modal;
-pub use onboarding::{BackendOption, OnboardingState, OnboardingStep, ShellConfigStatus};
+pub use onboarding::{OnboardingState, OnboardingStep};
 pub use operations::{Operation, OperationQueue};
-pub use ui::{
-    ContextMenu, MenuTarget, SettingsModalState, ShellSetupStatus, ShellVerificationStatus, Toast,
-};
+pub use shell::{ShellSetup, ShellSetupState, ShellStatus};
+pub use ui::{ContextMenu, MenuTarget, Notice};
 
 #[derive(Debug)]
 pub enum AppState {

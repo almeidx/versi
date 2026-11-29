@@ -4976,7 +4976,6 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
- "futures-util",
  "pin-project-lite",
  "tokio",
 ]
@@ -5330,7 +5329,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-util",
  "tray-icon",
  "versi-backend",
  "versi-core",
@@ -5346,18 +5344,19 @@ name = "versi-backend"
 version = "0.13.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
+ "log",
  "reqwest",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "versi-core",
 ]
 
 [[package]]
 name = "versi-core"
 version = "0.13.0"
 dependencies = [
- "base64 0.23.1",
  "chrono",
  "dirs",
  "futures-util",
@@ -5366,6 +5365,7 @@ dependencies = [
  "self-replace",
  "semver",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
@@ -5384,7 +5384,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "versi-backend",
- "versi-core",
  "which",
 ]
 
@@ -5399,7 +5398,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "versi-backend",
- "versi-core",
 ]
 
 [[package]]

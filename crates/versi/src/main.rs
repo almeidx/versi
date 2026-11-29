@@ -10,7 +10,9 @@ mod icon;
 mod logging;
 mod message;
 mod plan;
+mod saver;
 mod settings;
+mod shortcuts;
 mod single_instance;
 mod state;
 mod theme;
@@ -22,33 +24,33 @@ mod views;
 mod test_fixtures;
 
 fn main() -> iced::Result {
-    let _instance_guard = match single_instance::SingleInstance::acquire() {
-        Ok(guard) => guard,
-        Err(single_instance::AcquireError::AlreadyRunning) => return Ok(()),
-        Err(error) => {
-            eprintln!("Error: failed to acquire single-instance lock: {error}");
-            std::process::exit(1);
-        }
-    };
-
-    if let Err(e) = versi_core::AppPaths::new() {
+    let paths = versi_core::AppPaths::new().unwrap_or_else(|error| {
         eprintln!(
-            "Error: {e}. Versi cannot determine where to store its data. Please ensure your system environment is configured correctly."
+            "Error: {error}. Versi cannot determine where to store its data. Please ensure your system environment is configured correctly."
         );
+        std::process::exit(1);
+    });
+    if let Err(error) = paths.ensure_dirs() {
+        eprintln!("Error: failed to create Versi's data directories: {error}");
         std::process::exit(1);
     }
 
-    let settings = settings::AppSettings::load();
-    logging::init_logging(settings.debug_logging);
+    let _instance_guard =
+        match single_instance::SingleInstance::acquire(&paths.instance_lock_file()) {
+            Ok(guard) => guard,
+            Err(single_instance::AcquireError::AlreadyRunning) => return Ok(()),
+            Err(error) => {
+                eprintln!("Error: failed to acquire single-instance lock: {error}");
+                std::process::exit(1);
+            }
+        };
+
+    let settings = settings::AppSettings::load(&paths.settings_file());
+    logging::init_logging(&paths.log_file(), settings.debug_logging);
 
     log::info!("Versi {} starting", env!("CARGO_PKG_VERSION"));
 
-    #[cfg(target_os = "linux")]
-    {
-        if let Err(e) = gtk::init() {
-            log::warn!("Failed to initialize GTK: {e}");
-        }
-    }
+    app::platform::init();
 
     let icon = window::icon::from_file_data(include_bytes!("../../../assets/logo.png"), None).ok();
 
@@ -60,16 +62,10 @@ fn main() -> iced::Result {
         _ => (iced::Size::new(900.0, 620.0), window::Position::Default),
     };
 
-    #[cfg(target_os = "linux")]
-    let platform_specific = window::settings::PlatformSpecific {
-        application_id: versi_core::APP_ID.to_string(),
-        ..Default::default()
-    };
-    #[cfg(not(target_os = "linux"))]
-    let platform_specific = window::settings::PlatformSpecific::default();
+    let platform_specific = app::platform::window_settings();
 
     iced::application(
-        move || app::Versi::new(settings.clone()),
+        move || app::Versi::new(settings.clone(), paths.clone()),
         app::Versi::update,
         app::Versi::view,
     )

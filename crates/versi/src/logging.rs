@@ -3,7 +3,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use simplelog::{CombinedLogger, ConfigBuilder, LevelFilter, SharedLogger, WriteLogger};
-use versi_core::AppPaths;
 
 const MAX_LOG_SIZE: u64 = 5 * 1024 * 1024;
 
@@ -52,14 +51,8 @@ fn trim_log_file_if_oversized(log_path: &Path, max_log_size: u64) {
     }
 }
 
-pub fn init_logging(debug_enabled: bool) {
-    let Ok(paths) = AppPaths::new() else {
-        return;
-    };
-    let _ = paths.ensure_dirs();
-    let log_path = paths.log_file();
-
-    trim_log_file_if_oversized(&log_path, MAX_LOG_SIZE);
+pub fn init_logging(log_path: &Path, debug_enabled: bool) {
+    trim_log_file_if_oversized(log_path, MAX_LOG_SIZE);
 
     let config = ConfigBuilder::new()
         .set_time_format_rfc3339()
@@ -74,7 +67,7 @@ pub fn init_logging(debug_enabled: bool) {
         simplelog::TerminalMode::Mixed,
         simplelog::ColorChoice::Auto,
     ));
-    if let Ok(file) = LogFile::open(log_path.clone()) {
+    if let Ok(file) = LogFile::open(log_path.to_path_buf()) {
         loggers.push(WriteLogger::new(LevelFilter::Debug, config, file));
     }
     let _ = CombinedLogger::init(loggers);

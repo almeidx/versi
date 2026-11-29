@@ -4,6 +4,6 @@ mod linux;
 mod macos;
 
 #[cfg(target_os = "linux")]
-pub(super) use linux::*;
+pub(crate) use linux::*;
 #[cfg(target_os = "macos")]
-pub(super) use macos::*;
+pub(crate) use macos::*;

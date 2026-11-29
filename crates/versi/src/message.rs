@@ -1,20 +1,15 @@
-use std::collections::HashMap;
-
-use versi_backend::{
-    BackendDetection, BackendUpdate, InstallProgress, InstalledVersion, NodeVersion, RemoteVersion,
-};
-use versi_core::{AppUpdate, ReleaseSchedule, SecurityAdvisory, VersionMeta};
-use versi_shell::ShellType;
+use versi_backend::{DetectedBackend, InstallProgress, InstalledVersion, NodeVersion, ShellType};
+use versi_core::auto_update::UpdateProgress;
+use versi_core::{AppUpdate, BackendUpdate};
 
 use crate::backend_kind::BackendKind;
 use crate::error::AppError;
 use crate::settings::{AppUpdateBehavior, ThemeSetting, TrayBehavior};
-use crate::state::{MenuTarget, Page};
+use crate::state::{MenuTarget, Operation, Page, RemoteData, RemoteKind};
 use crate::tray::TrayMessage;
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    NoOp,
     InitTray,
     Initialized(Box<InitResult>),
 
@@ -45,26 +40,16 @@ pub enum Message {
     ShowContextMenu(MenuTarget),
     CloseContextMenu,
     ShowKeyboardShortcuts,
-    /// Escape: close the menu or dialog, else clear the search, else return to Versions.
-    CloseModal,
+    /// Escape and the dialogs' own close buttons: close the menu or dialog, else return to
+    /// Versions, else clear the search.
+    Dismiss,
 
     // Remote data
     RetryRemoteData,
-    RemoteVersionsFetched {
+    RemoteFetched {
+        kind: RemoteKind,
         request_seq: u64,
-        result: Result<Vec<RemoteVersion>, AppError>,
-    },
-    ReleaseScheduleFetched {
-        request_seq: u64,
-        result: Box<Result<ReleaseSchedule, AppError>>,
-    },
-    VersionMetadataFetched {
-        request_seq: u64,
-        result: Box<Result<HashMap<String, VersionMeta>, AppError>>,
-    },
-    SecurityAdvisoriesFetched {
-        request_seq: u64,
-        result: Box<Result<HashMap<String, SecurityAdvisory>, AppError>>,
+        result: Box<Result<RemoteData, AppError>>,
     },
 
     // Single operations
@@ -73,18 +58,10 @@ pub enum Message {
         version: NodeVersion,
         progress: InstallProgress,
     },
-    InstallComplete {
-        version: NodeVersion,
-        result: Result<(), AppError>,
-    },
     RequestUninstall(NodeVersion),
-    UninstallComplete {
-        version: NodeVersion,
-        result: Result<(), AppError>,
-    },
     SetDefault(NodeVersion),
-    DefaultChanged {
-        version: NodeVersion,
+    OperationComplete {
+        operation: Operation,
         result: Result<(), AppError>,
     },
 
@@ -102,7 +79,7 @@ pub enum Message {
     ConfirmRemove,
     CancelBatch,
 
-    ToastDismiss(usize),
+    DismissNotice(usize),
     OpenChangelog(NodeVersion),
     OpenLink(String),
     CopyToClipboard(String),
@@ -114,19 +91,19 @@ pub enum Message {
     TrayBehaviorChanged(TrayBehavior),
     StartMinimizedToggled(bool),
     LaunchAtLoginToggled(bool),
-    ShellOptionUseOnCdToggled(bool),
-    ShellOptionResolveEnginesToggled(bool),
-    ShellOptionCorepackEnabledToggled(bool),
-    ShellSetupChecked(Vec<(ShellType, versi_shell::VerificationResult)>),
-    ConfigureShell(ShellType),
-    ShellConfigured(ShellType, Result<(), AppError>),
-    ShellFlagsUpdated,
     DebugLoggingToggled(bool),
     ClearLogFile,
-    LogFileCleared,
     RevealLogFile,
     RevealSettingsFile,
     LogFileStatsLoaded(Option<u64>),
+
+    // Shell integration, from Settings and from onboarding
+    /// A shell-init flag, by its `ShellFlag::key`.
+    ShellFlagToggled(&'static str, bool),
+    ShellSetupChecked(Vec<(ShellType, versi_shell::VerificationResult)>),
+    ConfigureShell(ShellType),
+    ShellConfigured(ShellType, Result<(), AppError>),
+    ShellFlagsApplied(Result<(), AppError>),
 
     // Onboarding
     OnboardingNext,
@@ -136,9 +113,6 @@ pub enum Message {
     OnboardingConfirmInstallBackend,
     OnboardingCancelInstallBackend,
     OnboardingBackendInstallResult(Result<(), AppError>),
-    OnboardingConfigureShell(ShellType),
-    OnboardingShellConfigResult(Result<(), AppError>),
-    OnboardingComplete,
 
     // Window, tray and timers
     AnimationTick,
@@ -151,24 +125,119 @@ pub enum Message {
     SystemThemeChanged(iced::theme::Mode),
 
     // App and backend updates
-    AppUpdateChecked(Box<Result<Option<AppUpdate>, AppError>>),
+    AppUpdateChecked {
+        request_seq: u64,
+        result: Box<Result<Option<AppUpdate>, AppError>>,
+    },
     OpenAppUpdate,
     StartAppUpdate,
-    AppUpdateProgress {
-        downloaded: u64,
-        total: u64,
-    },
-    AppUpdateExtracting,
-    AppUpdateApplying,
+    AppUpdateProgress(UpdateProgress),
     AppUpdateComplete(Box<Result<(), AppError>>),
     RestartApp,
-    BackendUpdateChecked(Box<Result<Option<BackendUpdate>, AppError>>),
+    BackendUpdateChecked {
+        request_seq: u64,
+        result: Box<Result<Option<BackendUpdate>, AppError>>,
+    },
     OpenBackendUpdate,
+}
+
+impl Message {
+    /// Whether an open context menu closes when the message arrives: on anything the user
+    /// does, but not on results and timers that arrive on their own, nor on the messages
+    /// that deal with the menu themselves. Every new message has to be put on one side.
+    pub fn closes_context_menu(&self) -> bool {
+        match self {
+            Self::InitTray
+            | Self::Initialized(_)
+            | Self::EnvironmentLoaded { .. }
+            | Self::CursorMoved(_)
+            | Self::ShowContextMenu(_)
+            | Self::Dismiss
+            | Self::RemoteFetched { .. }
+            | Self::InstallProgress { .. }
+            | Self::OperationComplete { .. }
+            | Self::LogFileStatsLoaded(_)
+            | Self::ShellSetupChecked(_)
+            | Self::ShellConfigured(..)
+            | Self::ShellFlagsApplied(_)
+            | Self::OnboardingBackendInstallResult(_)
+            | Self::AnimationTick
+            | Self::Tick
+            | Self::WindowEvent(_)
+            | Self::WindowOpened(_)
+            | Self::HideDockIcon
+            | Self::SystemThemeChanged(_)
+            | Self::AppUpdateChecked { .. }
+            | Self::AppUpdateProgress(_)
+            | Self::AppUpdateComplete(_)
+            | Self::BackendUpdateChecked { .. } => false,
+
+            Self::RefreshEnvironment
+            | Self::Navigate(_)
+            | Self::FocusSearch
+            | Self::SearchChanged(_)
+            | Self::LtsOnlyToggled(_)
+            | Self::HideInstalledToggled(_)
+            | Self::VersionGroupToggled { .. }
+            | Self::SelectVersion(_)
+            | Self::SelectPreviousVersion
+            | Self::SelectNextVersion
+            | Self::ActivateSelectedVersion
+            | Self::UninstallSelectedVersion
+            | Self::ShowVersionDetail(_)
+            | Self::CloseContextMenu
+            | Self::ShowKeyboardShortcuts
+            | Self::RetryRemoteData
+            | Self::StartInstall(_)
+            | Self::RequestUninstall(_)
+            | Self::SetDefault(_)
+            | Self::OpenUpdateAll
+            | Self::UpdateAllRemoveOldToggled(_)
+            | Self::ConfirmUpdateAll
+            | Self::UpdateMajor(_)
+            | Self::OpenCleanUp
+            | Self::CleanUpOlderToggled(_)
+            | Self::CleanUpEndOfLifeToggled(_)
+            | Self::ConfirmCleanUp
+            | Self::RequestRemoveOlder(_)
+            | Self::RequestRemoveMajor(_)
+            | Self::ConfirmRemove
+            | Self::CancelBatch
+            | Self::DismissNotice(_)
+            | Self::OpenChangelog(_)
+            | Self::OpenLink(_)
+            | Self::CopyToClipboard(_)
+            | Self::ThemeChanged(_)
+            | Self::AppUpdateBehaviorChanged(_)
+            | Self::PreferredBackendChanged(_)
+            | Self::TrayBehaviorChanged(_)
+            | Self::StartMinimizedToggled(_)
+            | Self::LaunchAtLoginToggled(_)
+            | Self::DebugLoggingToggled(_)
+            | Self::ClearLogFile
+            | Self::RevealLogFile
+            | Self::RevealSettingsFile
+            | Self::ShellFlagToggled(..)
+            | Self::ConfigureShell(_)
+            | Self::OnboardingNext
+            | Self::OnboardingBack
+            | Self::OnboardingSelectBackend(_)
+            | Self::OnboardingInstallBackend
+            | Self::OnboardingConfirmInstallBackend
+            | Self::OnboardingCancelInstallBackend
+            | Self::CloseWindow
+            | Self::TrayEvent(_)
+            | Self::OpenAppUpdate
+            | Self::StartAppUpdate
+            | Self::RestartApp
+            | Self::OpenBackendUpdate => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct InitResult {
     /// The backend to use, or `None` when no backend is installed.
-    pub backend: Option<(BackendKind, BackendDetection)>,
+    pub backend: Option<(BackendKind, DetectedBackend)>,
     pub detected_backends: Vec<BackendKind>,
 }

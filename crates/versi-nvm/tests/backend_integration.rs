@@ -2,8 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use tempfile::tempdir;
-use versi_backend::{BackendError, BackendProvider, NodeVersion, VersionManager};
-use versi_nvm::{NvmBackend, NvmProvider};
+use versi_backend::{BackendError, NodeVersion, VersionManager};
+use versi_nvm::NvmBackend;
 
 fn copy_recursive(source: &Path, target: &Path) {
     if source.is_dir() {
@@ -39,11 +39,9 @@ async fn nvm_install_set_default_and_uninstall_roundtrip() {
         return;
     }
 
-    let source_nvm_dir = NvmProvider
-        .detect()
-        .await
-        .data_dir
-        .expect("nvm integration test requires an installed nvm");
+    let source_nvm_dir = NvmBackend::detect()
+        .expect("nvm integration test requires an installed nvm")
+        .nvm_dir;
 
     // nvm requires its scripts and helper binaries. Copy only required entries.
     let temp_dir = tempdir().expect("create isolated nvm dir");

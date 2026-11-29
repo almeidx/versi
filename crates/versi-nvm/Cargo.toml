@@ -9,7 +9,6 @@ workspace = true
 
 [dependencies]
 versi-backend = { path = "../versi-backend" }
-versi-core = { path = "../versi-core" }
 tokio.workspace = true
 dirs.workspace = true
 reqwest.workspace = true

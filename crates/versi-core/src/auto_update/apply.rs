@@ -263,7 +263,9 @@ pub fn restart_app() -> Result<(), AutoUpdateError> {
     Ok(())
 }
 
-pub fn cleanup_old_app_bundle() {
+/// Remove what an earlier update left behind: the replaced macOS bundle and the temporary
+/// directories under `cache_dir`.
+pub fn cleanup_leftovers(cache_dir: &Path) {
     #[cfg(target_os = "macos")]
     {
         if let Ok(bundle) = current_app_bundle() {
@@ -275,14 +277,14 @@ pub fn cleanup_old_app_bundle() {
         }
     }
 
-    let Ok(paths) = crate::AppPaths::new() else {
-        return;
-    };
-    let cache_dir = paths.cache_dir;
-    if let Ok(entries) = std::fs::read_dir(&cache_dir) {
+    if let Ok(entries) = std::fs::read_dir(cache_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() && entry.file_name().to_string_lossy().starts_with(".tmp") {
+            let is_leftover = entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(super::TEMP_DIR_PREFIX);
+            if path.is_dir() && is_leftover {
                 log::debug!("Cleaning up update temp dir: {}", path.display());
                 let _ = std::fs::remove_dir_all(&path);
             }

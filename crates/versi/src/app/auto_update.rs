@@ -1,7 +1,4 @@
 //! Application self-update: download, apply, and restart.
-//!
-//! Handles messages: `StartAppUpdate`, `AppUpdateProgress`, `AppUpdateExtracting`,
-//! `AppUpdateApplying`, `AppUpdateComplete`, `RestartApp`
 
 use iced::Task;
 use iced::futures::SinkExt;
@@ -20,54 +17,40 @@ impl Versi {
         let AppState::Main(state) = &mut self.state else {
             return Task::none();
         };
-        if !matches!(
-            state.app_update_state,
-            AppUpdateState::Idle | AppUpdateState::Failed(_)
-        ) {
+        if !state.app_update_state.can_start() {
             return Task::none();
         }
-        let Some(update) = &state.app_update else {
+        let Some(download) = state
+            .app_update
+            .as_ref()
+            .and_then(|update| update.download.clone())
+        else {
             return Task::none();
         };
-        let Some(url) = update.download_url.clone() else {
-            return Task::none();
-        };
-        let expected_sha256 = update.download_sha256.clone();
-        state.app_update_state = AppUpdateState::Downloading {
+        state.app_update_state = AppUpdateState::InProgress(UpdateProgress::Downloading {
             downloaded: 0,
-            total: update.download_size.unwrap_or(0),
-        };
+            total: download.size,
+        });
         let client = self.http_client.clone();
+        let cache_dir = self.paths.cache_dir.clone();
 
         Task::stream(iced::stream::channel(
             32,
             move |mut sender: iced::futures::channel::mpsc::Sender<Message>| async move {
                 let (tx, mut rx) = tokio::sync::mpsc::channel(32);
 
-                // Extracting and applying block, so the download runs on its own task
+                // Extracting and applying block, so the update runs on its own task
                 // to keep progress flowing.
-                let download = tokio::spawn(async move {
-                    versi_core::auto_update::download_and_apply(
-                        &client,
-                        &url,
-                        expected_sha256.as_deref(),
-                        tx,
-                    )
-                    .await
+                let update = tokio::spawn(async move {
+                    versi_core::auto_update::download_and_apply(&client, &download, &cache_dir, tx)
+                        .await
                 });
 
                 while let Some(progress) = rx.recv().await {
-                    let message = match progress {
-                        UpdateProgress::Downloading { downloaded, total } => {
-                            Message::AppUpdateProgress { downloaded, total }
-                        }
-                        UpdateProgress::Extracting => Message::AppUpdateExtracting,
-                        UpdateProgress::Applying => Message::AppUpdateApplying,
-                    };
-                    let _ = sender.send(message).await;
+                    let _ = sender.send(Message::AppUpdateProgress(progress)).await;
                 }
 
-                let result = match download.await {
+                let result = match update.await {
                     Ok(result) => {
                         result.map_err(|error| AppError::auto_update_failed("apply", error))
                     }
@@ -81,24 +64,6 @@ impl Versi {
                     .await;
             },
         ))
-    }
-
-    pub(super) fn handle_app_update_progress(&mut self, downloaded: u64, total: u64) {
-        if let AppState::Main(state) = &mut self.state {
-            state.app_update_state = AppUpdateState::Downloading { downloaded, total };
-        }
-    }
-
-    pub(super) fn handle_app_update_extracting(&mut self) {
-        if let AppState::Main(state) = &mut self.state {
-            state.app_update_state = AppUpdateState::Extracting;
-        }
-    }
-
-    pub(super) fn handle_app_update_applying(&mut self) {
-        if let AppState::Main(state) = &mut self.state {
-            state.app_update_state = AppUpdateState::Applying;
-        }
     }
 
     pub(super) fn handle_app_update_complete(&mut self, result: Result<(), AppError>) {
@@ -127,34 +92,43 @@ impl Versi {
 mod tests {
     use super::super::test_app;
     use super::*;
-    use versi_core::AppUpdate;
+    use versi_core::{AppUpdate, UpdateDownload};
 
     #[test]
     fn update_starts_only_from_idle_or_failed_with_a_download() {
-        let update = |download_url: Option<&str>| AppUpdate {
-            current_version: "0.9.0".to_string(),
+        let update = |has_download: bool| AppUpdate {
             latest_version: "0.10.0".to_string(),
             release_url: "https://example.com/release".to_string(),
-            release_notes: None,
-            download_url: download_url.map(str::to_string),
-            download_size: Some(42),
-            download_sha256: None,
+            download: has_download.then(|| UpdateDownload {
+                url: "https://example.com/download.zip".to_string(),
+                size: 42,
+                sha256: String::new(),
+            }),
         };
-        let downloadable = || Some(update(Some("https://example.com/download.zip")));
-        let failed = || AppUpdateState::Failed(AppError::auto_update_failed("apply", "disk full"));
-        let in_progress = AppUpdateState::Downloading {
-            downloaded: 5,
-            total: 10,
+        let downloadable = || Some(update(true));
+        let failed = || {
+            AppUpdateState::Failed(AppError::auto_update_failed(
+                "apply",
+                "disk full".to_string(),
+            ))
+        };
+        let in_progress = |progress| AppUpdateState::InProgress(progress);
+        let started = UpdateProgress::Downloading {
+            downloaded: 0,
+            total: 42,
         };
 
         for (initial, app_update, starts) in [
             (AppUpdateState::Idle, downloadable(), true),
             (failed(), downloadable(), true),
-            (AppUpdateState::Idle, Some(update(None)), false),
+            (AppUpdateState::Idle, Some(update(false)), false),
             (AppUpdateState::Idle, None, false),
-            (in_progress, downloadable(), false),
-            (AppUpdateState::Extracting, downloadable(), false),
-            (AppUpdateState::Applying, downloadable(), false),
+            (
+                in_progress(UpdateProgress::Extracting),
+                downloadable(),
+                false,
+            ),
+            (in_progress(UpdateProgress::Applying), downloadable(), false),
             (AppUpdateState::RestartRequired, downloadable(), false),
         ] {
             let mut app = test_app();
@@ -164,14 +138,11 @@ mod tests {
 
             let _ = app.handle_start_app_update();
 
-            let started = matches!(
+            let is_started = matches!(
                 app.main_state().app_update_state,
-                AppUpdateState::Downloading {
-                    downloaded: 0,
-                    total: 42
-                }
+                AppUpdateState::InProgress(progress) if progress == started
             );
-            assert_eq!(started, starts, "{case}");
+            assert_eq!(is_started, starts, "{case}");
         }
     }
 }

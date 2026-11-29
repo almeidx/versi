@@ -6,8 +6,8 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use versi_backend::{
-    BackendError, InstallProgress, InstalledVersion, ManagerCapabilities, RemoteVersion,
-    ShellInitOptions, VersionManager, command_output_to_result, sanitize_terminal_text,
+    BackendError, InstallProgress, InstalledVersion, RemoteVersion, ShellType, VersionManager,
+    command_output_to_result, sanitize_terminal_text,
 };
 
 use crate::version::{parse_installed_versions, parse_remote_versions};
@@ -19,6 +19,21 @@ pub struct NvmBackend {
 }
 
 impl NvmBackend {
+    #[must_use]
+    pub fn detect() -> Option<Self> {
+        [
+            std::env::var("NVM_DIR").ok().map(PathBuf::from),
+            dirs::home_dir().map(|home| home.join(".nvm")),
+            std::env::var("XDG_CONFIG_HOME")
+                .ok()
+                .map(|xdg| PathBuf::from(xdg).join("nvm")),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|dir| dir.join("nvm.sh").exists())
+        .map(|nvm_dir| Self { nvm_dir })
+    }
+
     async fn execute(&self, nvm_args: &[&str]) -> Result<String, BackendError> {
         let script = "[ -s \"$NVM_DIR/nvm.sh\" ] && \\. \"$NVM_DIR/nvm.sh\"; nvm \"$@\"";
         let output = Command::new("bash")
@@ -42,14 +57,6 @@ impl NvmBackend {
 
 #[async_trait]
 impl VersionManager for NvmBackend {
-    fn name(&self) -> &'static str {
-        "nvm"
-    }
-
-    fn capabilities(&self) -> ManagerCapabilities {
-        ManagerCapabilities::default()
-    }
-
     async fn list_installed(&self) -> Result<Vec<InstalledVersion>, BackendError> {
         debug!("nvm: listing installed versions");
         let output = self.execute(&["list"]).await?;
@@ -84,14 +91,19 @@ impl VersionManager for NvmBackend {
         Ok(())
     }
 
+    fn shell_config_marker(&self) -> &'static str {
+        "NVM_DIR"
+    }
+
     /// nvm is a POSIX shell function; fish cannot source it, so there is no line to write.
-    fn shell_init_command(&self, shell: &str, _options: &ShellInitOptions) -> Option<String> {
-        matches!(shell, "bash" | "zsh").then(|| {
-            format!(
+    fn shell_init_command(&self, shell: ShellType) -> Option<String> {
+        match shell {
+            ShellType::Bash | ShellType::Zsh => Some(format!(
                 "export NVM_DIR=\"{}\" && [ -s \"$NVM_DIR/nvm.sh\" ] && \\. \"$NVM_DIR/nvm.sh\"",
                 self.nvm_dir.display()
-            )
-        })
+            )),
+            ShellType::Fish => None,
+        }
     }
 }
 
@@ -104,11 +116,10 @@ mod tests {
         let backend = NvmBackend {
             nvm_dir: PathBuf::from("/home/user/.nvm"),
         };
-        let options = ShellInitOptions::default();
 
-        let bash = backend.shell_init_command("bash", &options);
+        let bash = backend.shell_init_command(ShellType::Bash);
         assert!(bash.is_some_and(|line| line.contains("NVM_DIR=\"/home/user/.nvm\"")));
-        assert!(backend.shell_init_command("zsh", &options).is_some());
-        assert_eq!(backend.shell_init_command("fish", &options), None);
+        assert!(backend.shell_init_command(ShellType::Zsh).is_some());
+        assert_eq!(backend.shell_init_command(ShellType::Fish), None);
     }
 }

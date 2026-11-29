@@ -6,7 +6,7 @@ use chrono::NaiveDate;
 use versi_backend::{InstalledVersion, NodeVersion};
 use versi_core::ReleaseSchedule;
 
-use crate::state::Operation;
+use crate::state::{Operation, Update};
 
 /// Where a release line is in its life cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,14 +28,14 @@ impl Phase {
     }
 }
 
-/// `None` while the schedule is not loaded or does not know the line.
-pub fn phase(schedule: Option<&ReleaseSchedule>, major: u32) -> Option<Phase> {
+/// The phase of a release line on `today`; `None` while the schedule is not loaded or does not
+/// know the line.
+pub fn phase(schedule: Option<&ReleaseSchedule>, major: u32, today: NaiveDate) -> Option<Phase> {
     let schedule = schedule?;
-    if !schedule.is_active(major) {
+    if !schedule.is_active(major, today) {
         return Some(Phase::EndOfLife);
     }
     let line = schedule.versions.get(&major)?;
-    let today = chrono::Utc::now().date_naive();
     let reached = |date: Option<&String>| {
         date.and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
             .is_some_and(|date| date <= today)
@@ -47,13 +47,6 @@ pub fn phase(schedule: Option<&ReleaseSchedule>, major: u32) -> Option<Phase> {
     } else {
         Phase::Current
     })
-}
-
-/// The newest installed version of a major and the newer release that replaces it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Update {
-    pub from: NodeVersion,
-    pub to: NodeVersion,
 }
 
 /// One entry per installed major that has a newer release, newest major first.
@@ -115,10 +108,12 @@ pub fn update_steps(
     steps
 }
 
-/// Installed versions "Clean Up" would remove, newest first. The default version always stays.
+/// Installed versions "Clean Up" would remove on `today`, newest first. The default version
+/// always stays.
 pub fn cleanup(
     installed: &[InstalledVersion],
     schedule: Option<&ReleaseSchedule>,
+    today: NaiveDate,
     older: bool,
     end_of_life: bool,
 ) -> Vec<NodeVersion> {
@@ -129,7 +124,7 @@ pub fn cleanup(
         .map(|version| version.version)
         .filter(|version| {
             (older && !newest.contains(version))
-                || (end_of_life && phase(schedule, version.major) == Some(Phase::EndOfLife))
+                || (end_of_life && phase(schedule, version.major, today) == Some(Phase::EndOfLife))
         })
         .collect();
     versions.sort_by_key(|version| std::cmp::Reverse(*version));
@@ -147,11 +142,13 @@ pub fn older_in_major(installed: &[InstalledVersion], major: u32) -> Vec<NodeVer
     versions.into_iter().skip(1).collect()
 }
 
-/// Supported release lines with nothing installed, newest first, as the version to install.
+/// Release lines supported on `today` with nothing installed, newest first, as the version to
+/// install.
 pub fn installable_lines(
     installed: &[InstalledVersion],
     latest_by_major: &HashMap<u32, NodeVersion>,
     schedule: Option<&ReleaseSchedule>,
+    today: NaiveDate,
 ) -> Vec<NodeVersion> {
     /// Without a schedule there is no telling which lines are supported; offer the newest few.
     const LINES_WITHOUT_SCHEDULE: usize = 3;
@@ -168,7 +165,7 @@ pub fn installable_lines(
     lines.sort_by_key(|version| std::cmp::Reverse(*version));
 
     if schedule.is_some() {
-        lines.retain(|latest| phase(schedule, latest.major) != Some(Phase::EndOfLife));
+        lines.retain(|latest| phase(schedule, latest.major, today) != Some(Phase::EndOfLife));
     } else {
         lines.truncate(LINES_WITHOUT_SCHEDULE);
     }
@@ -189,7 +186,7 @@ fn newest_per_major(installed: &[InstalledVersion]) -> Vec<NodeVersion> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_fixtures::installed;
+    use crate::test_fixtures::{installed, schedule_with_eol_major, today};
 
     fn version(text: &str) -> NodeVersion {
         text.parse().expect("test version should parse")
@@ -203,24 +200,19 @@ mod tests {
             .collect()
     }
 
-    fn schedule(lines: &[(u32, &str)]) -> ReleaseSchedule {
-        ReleaseSchedule {
-            versions: lines
-                .iter()
-                .map(|&(major, end)| {
-                    (
-                        major,
-                        versi_core::VersionSchedule {
-                            start: "2000-01-01".to_string(),
-                            lts: None,
-                            maintenance: None,
-                            end: end.to_string(),
-                            codename: None,
-                        },
-                    )
-                })
-                .collect(),
-        }
+    #[test]
+    fn a_release_line_moves_from_current_through_lts_and_maintenance_to_end_of_life() {
+        let schedule = schedule_with_eol_major(16);
+        let on = |year, month, day| {
+            let date = NaiveDate::from_ymd_opt(year, month, day).unwrap();
+            phase(Some(&schedule), 22, date)
+        };
+
+        assert_eq!(on(2024, 10, 28), Some(Phase::Current));
+        assert_eq!(on(2024, 10, 29), Some(Phase::Lts));
+        assert_eq!(on(2026, 10, 20), Some(Phase::Maintenance));
+        assert_eq!(on(2027, 4, 30), Some(Phase::EndOfLife));
+        assert_eq!(phase(None, 22, today()), None);
     }
 
     #[test]
@@ -321,18 +313,14 @@ mod tests {
             installed("v22.0.0", true),
             installed("v16.20.0", false),
         ];
-        let schedule = schedule(&[(22, "2999-01-01"), (16, "2023-09-11")]);
+        let schedule = schedule_with_eol_major(16);
+        let cleanup =
+            |older, end_of_life| cleanup(&installed, Some(&schedule), today(), older, end_of_life);
 
+        assert_eq!(cleanup(true, false), vec![version("v22.1.0")]);
+        assert_eq!(cleanup(false, true), vec![version("v16.20.0")]);
         assert_eq!(
-            cleanup(&installed, Some(&schedule), true, false),
-            vec![version("v22.1.0")]
-        );
-        assert_eq!(
-            cleanup(&installed, Some(&schedule), false, true),
-            vec![version("v16.20.0")]
-        );
-        assert_eq!(
-            cleanup(&installed, Some(&schedule), true, true),
+            cleanup(true, true),
             vec![version("v22.1.0"), version("v16.20.0")]
         );
     }
@@ -340,17 +328,12 @@ mod tests {
     #[test]
     fn installable_lines_are_supported_majors_with_nothing_installed() {
         let installed = [installed("v22.3.0", false)];
-        let latest = latest(&["v24.1.0", "v22.8.0", "v20.19.0", "v16.20.2"]);
-        let schedule = schedule(&[
-            (24, "2999-01-01"),
-            (22, "2999-01-01"),
-            (20, "2999-01-01"),
-            (16, "2023-09-11"),
-        ]);
+        let latest = latest(&["v24.1.0", "v22.8.0", "v16.20.2"]);
+        let schedule = schedule_with_eol_major(16);
 
         assert_eq!(
-            installable_lines(&installed, &latest, Some(&schedule)),
-            vec![version("v24.1.0"), version("v20.19.0")]
+            installable_lines(&installed, &latest, Some(&schedule), today()),
+            vec![version("v24.1.0")]
         );
     }
 }

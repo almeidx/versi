@@ -4,12 +4,13 @@ use iced::widget::{
     Space, button, column, container, mouse_area, row, scrollable, text, text_input,
 };
 use iced::{Alignment, Element, Length};
-use versi_backend::{InstalledVersion, NodeVersion, RemoteVersion, VersionGroup};
+use versi_backend::{InstalledVersion, NodeVersion, RemoteVersion};
 
+use crate::format::count;
 use crate::icon;
 use crate::message::Message;
-use crate::state::{MainState, MenuTarget, NetworkStatus, Operation};
-use crate::{plan, theme, version_query};
+use crate::state::{MainState, MenuTarget, NetworkStatus, Operation, RemoteKind};
+use crate::{plan, theme};
 
 use super::widgets::{self, SEMIBOLD, fill, horizontal_line, muted, push};
 
@@ -28,10 +29,10 @@ pub fn view(state: &MainState) -> Element<'_, Message> {
         page = page.push(notice).push(horizontal_line());
     }
 
-    let body: Element<Message> = if state.search_query.trim().is_empty() {
-        release_lines(state)
-    } else {
+    let body: Element<Message> = if state.is_searching() {
         search_results(state)
+    } else {
+        release_lines(state)
     };
 
     page.push(table_header())
@@ -45,7 +46,7 @@ fn toolbar(state: &MainState) -> Element<'_, Message> {
     let installed = &state.env.installed_versions;
     let idle = state.batch.is_none();
 
-    let updates = plan::updates(installed, &state.available_versions.latest_by_major).len();
+    let updates = state.updates.len();
     let update_label = if updates > 0 {
         format!("Update All ({updates})")
     } else {
@@ -54,6 +55,7 @@ fn toolbar(state: &MainState) -> Element<'_, Message> {
     let removable = plan::cleanup(
         installed,
         state.available_versions.schedule.as_ref(),
+        state.today,
         true,
         true,
     )
@@ -69,17 +71,13 @@ fn toolbar(state: &MainState) -> Element<'_, Message> {
     .width(Length::Fill)
     .style(theme::input);
 
-    let refresh = if state.refresh_rotation == 0.0 {
-        icon::refresh(15.0)
-    } else {
-        icon::refresh(15.0).rotation(state.refresh_rotation)
-    };
+    let refresh = icon::refresh(15.0).rotation(state.refresh_rotation);
 
     let mut bar = row![container(search).width(300)]
         .spacing(8)
         .align_y(Alignment::Center);
 
-    if !state.search_query.is_empty() {
+    if state.is_searching() {
         bar = bar
             .push(widgets::check(
                 "LTS only",
@@ -123,19 +121,19 @@ fn toolbar(state: &MainState) -> Element<'_, Message> {
 /// One strip for everything that went wrong loading remote data.
 fn data_notice(state: &MainState) -> Option<Element<'_, Message>> {
     let remote = &state.available_versions;
+    let failed = |kind| remote.fetch(kind).error.is_some();
     let message = match remote.network_status() {
         NetworkStatus::Offline => "Could not load the list of Node.js releases.".to_string(),
         NetworkStatus::Stale => {
             "Could not refresh the list of Node.js releases; showing saved data.".to_string()
         }
         NetworkStatus::Fetching | NetworkStatus::Online => {
-            if remote.schedule.is_none() && remote.schedule_fetch.error.is_some() {
+            if remote.schedule.is_none() && failed(RemoteKind::Schedule) {
                 "Release schedule unavailable; end-of-life status may be missing.".to_string()
-            } else if remote.security_advisories.is_none() && remote.security_fetch.error.is_some()
-            {
+            } else if remote.security_advisories.is_none() && failed(RemoteKind::Advisories) {
                 "Security advisories unavailable; vulnerability warnings may be missing."
                     .to_string()
-            } else if remote.metadata.is_none() && remote.metadata_fetch.error.is_some() {
+            } else if remote.metadata.is_none() && failed(RemoteKind::Metadata) {
                 "Release details unavailable; dates may be missing.".to_string()
             } else {
                 return None;
@@ -221,10 +219,10 @@ fn release_lines(state: &MainState) -> Element<'_, Message> {
     let env = &state.env;
     let remote = &state.available_versions;
 
-    if env.loading && env.installed_versions.is_empty() {
+    if env.load.is_loading() && env.installed_versions.is_empty() {
         return iced::widget::center(muted("Loading installed versions…")).into();
     }
-    if let Some(error) = &env.error {
+    if let Some(error) = &env.load.error {
         return iced::widget::center(
             column![
                 text("Could not load installed versions"),
@@ -239,7 +237,7 @@ fn release_lines(state: &MainState) -> Element<'_, Message> {
     }
 
     let mut rows = column![section("INSTALLED")];
-    if env.version_groups.is_empty() {
+    if env.installed_versions.is_empty() {
         rows = rows.push(
             container(muted(
                 "Nothing installed yet. Install a release line below, or search for a specific version.",
@@ -247,19 +245,19 @@ fn release_lines(state: &MainState) -> Element<'_, Message> {
             .padding([6, 12]),
         );
     }
-    for group in &env.version_groups {
+    for group in env.groups() {
         rows = rows.push(group_row(state, group));
-        if group.is_expanded {
-            for version in &group.versions {
+        if env.is_expanded(group[0].version.major) {
+            for version in group {
                 rows = rows.push(installed_row(state, version));
             }
         }
     }
-    if state.backend.capabilities().single_version && !env.version_groups.is_empty() {
+    if state.backend.single_version() && !env.installed_versions.is_empty() {
         rows = rows.push(
             container(muted(format!(
                 "{} keeps a single global Node.js version. Installing another one replaces it.",
-                state.backend_name
+                state.backend_kind
             )))
             .padding([6, 12]),
         );
@@ -269,6 +267,7 @@ fn release_lines(state: &MainState) -> Element<'_, Message> {
         &env.installed_versions,
         &remote.latest_by_major,
         remote.schedule.as_ref(),
+        state.today,
     );
     if !installable.is_empty() {
         rows = rows.push(section("AVAILABLE"));
@@ -283,7 +282,7 @@ fn release_lines(state: &MainState) -> Element<'_, Message> {
 /// "LTS · Jod", "Current", "End-of-life", …
 fn line_status<'a>(state: &MainState, major: u32) -> Element<'a, Message> {
     let schedule = state.available_versions.schedule.as_ref();
-    let phase = plan::phase(schedule, major);
+    let phase = plan::phase(schedule, major, state.today);
     let codename = schedule
         .and_then(|schedule| schedule.versions.get(&major))
         .and_then(|line| line.codename.as_deref());
@@ -302,9 +301,11 @@ fn line_status<'a>(state: &MainState, major: u32) -> Element<'a, Message> {
     }
 }
 
-fn group_row<'a>(state: &'a MainState, group: &'a VersionGroup) -> Element<'a, Message> {
-    let major = group.major;
-    let chevron = if group.is_expanded {
+/// The row for the installed versions of one major.
+fn group_row<'a>(state: &'a MainState, versions: &'a [InstalledVersion]) -> Element<'a, Message> {
+    let major = versions[0].version.major;
+    let is_expanded = state.env.is_expanded(major);
+    let chevron = if is_expanded {
         icon::chevron_down(12.0)
     } else {
         icon::chevron_right(12.0)
@@ -312,31 +313,15 @@ fn group_row<'a>(state: &'a MainState, group: &'a VersionGroup) -> Element<'a, M
     let mut status = row![line_status(state, major)]
         .spacing(10)
         .align_y(Alignment::Center);
-    if !group.is_expanded {
-        let count = group.versions.len();
-        status = status.push(muted(if count == 1 {
-            "1 version".to_string()
-        } else {
-            format!("{count} versions")
-        }));
-        if group
-            .versions
-            .iter()
-            .any(|version| state.env.default_version == Some(version.version))
-        {
+    if !is_expanded {
+        status = status.push(muted(count(versions.len(), "version", "versions")));
+        if versions.iter().any(|version| version.is_default) {
             status = status.push(default_marker());
         }
     }
 
-    let update = plan::updates(
-        &state.env.installed_versions,
-        &state.available_versions.latest_by_major,
-    )
-    .into_iter()
-    .find(|update| update.to.major == major);
-
     let mut actions = row![].spacing(6).align_y(Alignment::Center);
-    if let Some(update) = update {
+    if let Some(update) = state.update_for(major) {
         actions = actions.push(install_action(
             state,
             update.to,
@@ -364,7 +349,7 @@ fn group_row<'a>(state: &'a MainState, group: &'a VersionGroup) -> Element<'a, M
         button(line)
             .on_press(Message::VersionGroupToggled { major })
             .padding(0)
-            .style(theme::selectable(false)),
+            .style(theme::flat_button),
     )
     .on_right_press(Message::ShowContextMenu(MenuTarget::Major(major)))
     .into()
@@ -385,9 +370,7 @@ fn default_marker<'a>() -> Element<'a, Message> {
 fn release_date(state: &MainState, version: NodeVersion) -> Element<'_, Message> {
     let date = state
         .available_versions
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get(&version.to_string()))
+        .meta(version)
         .map_or("", |meta| meta.date.as_str());
     muted(date).into()
 }
@@ -427,32 +410,27 @@ fn installed_row<'a>(
         status = status.push(
             row![
                 icon::warning(12.0),
-                muted(if advisories == 1 {
-                    "1 known vulnerability".to_string()
-                } else {
-                    format!("{advisories} known vulnerabilities")
-                }),
+                muted(count(
+                    advisories,
+                    "known vulnerability",
+                    "known vulnerabilities"
+                )),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
         );
     }
 
-    let queue = &state.operation_queue;
-    let actions: Element<Message> = match queue.active_operation_for(version) {
-        Some(Operation::Uninstall { .. }) => muted("Uninstalling…").into(),
-        Some(Operation::SetDefault { .. }) => muted("Setting default…").into(),
-        Some(Operation::Install { .. }) => muted("Installing…").into(),
-        None if queue.has_pending_for_version(version) => muted("Queued").into(),
-        None => {
-            let mut buttons = row![].spacing(6);
-            if !is_default {
-                buttons = buttons.push(push("Set Default", Some(Message::SetDefault(version))));
-            }
-            buttons
-                .push(push("Uninstall", Some(Message::RequestUninstall(version))))
-                .into()
+    let actions: Element<Message> = if let Some(status) = operation_status(state, version) {
+        muted(status).into()
+    } else {
+        let mut buttons = row![].spacing(6);
+        if !is_default {
+            buttons = buttons.push(push("Set Default", Some(Message::SetDefault(version))));
         }
+        buttons
+            .push(push("Uninstall", Some(Message::RequestUninstall(version))))
+            .into()
     };
 
     version_row(
@@ -467,6 +445,22 @@ fn installed_row<'a>(
     )
 }
 
+/// What is being done to `version`, while it has an operation running or queued.
+fn operation_status(state: &MainState, version: NodeVersion) -> Option<String> {
+    let queue = &state.operation_queue;
+    match queue.active_operation_for(version) {
+        Some(Operation::Install { .. }) => Some(format!(
+            "Installing — {}",
+            super::install_progress_text(state.install_progress.get(&version))
+        )),
+        Some(Operation::Uninstall { .. }) => Some("Uninstalling…".to_string()),
+        Some(Operation::SetDefault { .. }) => Some("Setting default…".to_string()),
+        None => queue
+            .has_pending_for_version(version)
+            .then(|| "Queued".to_string()),
+    }
+}
+
 /// An install button, or the progress of the install it started.
 fn install_action<'a>(
     state: &MainState,
@@ -474,17 +468,9 @@ fn install_action<'a>(
     label: String,
     message: Message,
 ) -> Element<'a, Message> {
-    let queue = &state.operation_queue;
-    if queue.has_active_install(version) {
-        muted(format!(
-            "Installing — {}",
-            super::install_progress_text(state.install_progress.get(&version))
-        ))
-        .into()
-    } else if queue.has_pending_for_version(version) {
-        muted("Queued").into()
-    } else {
-        push(label, Some(message)).into()
+    match operation_status(state, version) {
+        Some(status) => muted(status).into(),
+        None => push(label, Some(message)).into(),
     }
 }
 
@@ -506,13 +492,7 @@ fn installable_row(state: &MainState, latest: NodeVersion) -> Element<'_, Messag
 
 fn search_results(state: &MainState) -> Element<'_, Message> {
     let remote = &state.available_versions;
-    let results: Vec<&RemoteVersion> = version_query::search(&remote.versions, &state.search_query)
-        .into_iter()
-        .filter(|version| !state.lts_only || version.lts_codename.is_some())
-        .filter(|version| {
-            !state.hide_installed || !state.env.installed_set.contains(&version.version)
-        })
-        .collect();
+    let results = state.search_results();
 
     if results.is_empty() {
         let message = if remote.versions.is_empty() {
@@ -534,9 +514,7 @@ fn search_row<'a>(state: &'a MainState, remote: &'a RemoteVersion) -> Element<'a
     let version = remote.version;
     let is_security_release = state
         .available_versions
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get(&version.to_string()))
+        .meta(version)
         .is_some_and(|meta| meta.security);
 
     let mut status = row![line_status(state, version.major)]

@@ -1,8 +1,7 @@
-//! The About page.
-
 use iced::Element;
 use iced::widget::{column, row, text};
 
+use crate::backend_kind::BackendKind;
 use crate::message::Message;
 use crate::state::MainState;
 
@@ -15,6 +14,13 @@ pub fn view(state: &MainState) -> Element<'_, Message> {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(", ");
+    let repo = format!("https://github.com/{}", versi_core::GITHUB_REPO);
+    let backend_links = BackendKind::ALL.map(|kind| {
+        external_link(
+            kind.as_str(),
+            &format!("https://github.com/{}", kind.provider().release_repo()),
+        )
+    });
 
     widgets::page(
         "About",
@@ -26,11 +32,11 @@ pub fn view(state: &MainState) -> Element<'_, Message> {
             ]
             .spacing(4),
             row![
-                external_link("GitHub", "https://github.com/almeidx/versi"),
-                external_link("Releases", "https://github.com/almeidx/versi/releases"),
+                external_link("GitHub", &repo),
+                external_link("Releases", &format!("{repo}/releases")),
                 external_link(
-                    "License (GPL-3.0-only)",
-                    "https://github.com/almeidx/versi/blob/main/LICENSE"
+                    concat!("License (", env!("CARGO_PKG_LICENSE"), ")"),
+                    &format!("{repo}/blob/main/LICENSE"),
                 ),
             ]
             .spacing(16),
@@ -38,14 +44,9 @@ pub fn view(state: &MainState) -> Element<'_, Message> {
                 heading("Version managers"),
                 text(format!(
                     "Versi drives a version manager installed on your system. Using {}; detected: {detected}.",
-                    state.backend_name
+                    state.backend_kind
                 )),
-                row![
-                    external_link("fnm", "https://github.com/Schniz/fnm"),
-                    external_link("nvm", "https://github.com/nvm-sh/nvm"),
-                    external_link("pnpm", "https://github.com/pnpm/pnpm"),
-                ]
-                .spacing(16),
+                row(backend_links).spacing(16),
             ]
             .spacing(6),
             widgets::link("Keyboard shortcuts", Message::ShowKeyboardShortcuts),

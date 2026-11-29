@@ -1,24 +1,12 @@
 use std::path::PathBuf;
 
-use versi_backend::BackendDetection;
-
-pub(crate) async fn detect_fnm() -> BackendDetection {
-    let path = which::which("fnm")
+pub(crate) fn find_fnm() -> Option<PathBuf> {
+    which::which("fnm")
         .ok()
-        .or_else(|| common_fnm_paths().into_iter().find(|path| path.exists()));
-    let version = match &path {
-        Some(path) => versi_core::get_cli_version(path, "fnm ").await,
-        None => None,
-    };
-
-    BackendDetection {
-        path,
-        version,
-        data_dir: detect_fnm_dir(),
-    }
+        .or_else(|| common_fnm_paths().into_iter().find(|path| path.exists()))
 }
 
-pub(crate) fn detect_fnm_dir() -> Option<PathBuf> {
+pub(crate) fn find_fnm_dir() -> Option<PathBuf> {
     let env_dir = std::env::var("FNM_DIR").ok().map(PathBuf::from);
     select_fnm_dir(env_dir, fnm_dir_candidates())
 }

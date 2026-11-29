@@ -1,351 +1,332 @@
 //! Remote data (the release list, release schedule, version metadata and
 //! security advisories) and the app and backend update checks.
 
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::Instant;
+use std::time::Duration;
 
 use iced::Task;
-use log::debug;
-use tokio_util::sync::CancellationToken;
-use versi_backend::{BackendUpdate, RemoteVersion};
+use versi_backend::VersionManager;
 use versi_core::{
-    AppUpdate, ReleaseSchedule, SecurityAdvisory, VersionMeta, check_for_update,
+    AppUpdate, BackendUpdate, check_for_update, check_github_backend_update,
     fetch_release_schedule, fetch_security_advisories, fetch_version_metadata,
 };
 
-use crate::cache::CacheSnapshot;
 use crate::error::{AppError, AppErrorDetail};
 use crate::message::Message;
 use crate::settings::AppUpdateBehavior;
-use crate::state::{AppState, AppUpdateState, MainState};
+use crate::state::{AppState, RemoteData, RemoteKind};
 
 use super::Versi;
-use super::async_helpers::{FETCH_TIMEOUT, retry_with_delays, run_with_timeout};
+use super::async_helpers::{FETCH_TIMEOUT, retry, run_with_timeout};
 
-/// Seconds to wait before each attempt at a remote fetch.
-const RETRY_DELAYS_SECS: &[u64] = &[0, 2, 5, 15];
+/// How long to wait before each further attempt at a remote fetch.
+const RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+];
 
-/// Run `fetch(source)` with retries until it succeeds or the request is
-/// cancelled, and report the outcome with the request's sequence number.
-fn fetch_task<S, T, E, Fut>(
-    (cancel_token, request_seq): (CancellationToken, u64),
-    resource: &'static str,
-    source: S,
-    fetch: impl Fn(S) -> Fut + Send + 'static,
-    to_message: impl FnOnce(u64, Result<T, AppError>) -> Message + Send + 'static,
-) -> Task<Message>
-where
-    S: Clone + Send + 'static,
-    T: Send + 'static,
-    E: Into<AppErrorDetail>,
-    Fut: Future<Output = Result<T, E>> + Send,
-{
-    Task::perform(
-        async move {
-            let attempts = retry_with_delays(resource, RETRY_DELAYS_SECS, move || {
-                run_with_timeout(
-                    FETCH_TIMEOUT,
-                    resource,
-                    fetch(source.clone()),
-                    move |error| AppError::version_fetch_failed(resource, error),
-                )
-            });
-            cancel_token
-                .run_until_cancelled(attempts)
-                .await
-                .unwrap_or(Err(AppError::operation_cancelled(resource)))
-        },
-        move |result| to_message(request_seq, result),
-    )
+/// What a failed or timed-out fetch is called in its error.
+fn resource(kind: RemoteKind) -> &'static str {
+    match kind {
+        RemoteKind::Versions => "Remote versions",
+        RemoteKind::Schedule => "Release schedule",
+        RemoteKind::Metadata => "Version metadata",
+        RemoteKind::Advisories => "Security advisories",
+    }
 }
 
-/// Queue the remote data for saving, so the next start can show it at once.
-fn save_cache(state: &MainState) {
-    let cache = &state.available_versions;
-    CacheSnapshot {
-        remote_versions: Arc::clone(&cache.versions),
-        release_schedule: cache.schedule.clone(),
-        version_metadata: cache.metadata.clone(),
-        security_advisories: cache.security_advisories.clone(),
-    }
-    .save_in_background();
+async fn fetch(
+    kind: RemoteKind,
+    backend: &dyn VersionManager,
+    client: &reqwest::Client,
+) -> Result<RemoteData, AppErrorDetail> {
+    Ok(match kind {
+        RemoteKind::Versions => RemoteData::Versions(backend.list_remote().await?),
+        RemoteKind::Schedule => RemoteData::Schedule(fetch_release_schedule(client).await?),
+        RemoteKind::Metadata => RemoteData::Metadata(fetch_version_metadata(client).await?),
+        RemoteKind::Advisories => RemoteData::Advisories(fetch_security_advisories(client).await?),
+    })
 }
 
 impl Versi {
-    pub(super) fn handle_fetch_remote_versions(&mut self) -> Task<Message> {
+    /// Fetch one kind of remote data, with retries, superseding a fetch of it in flight.
+    pub(super) fn fetch_remote(&mut self, kind: RemoteKind) -> Task<Message> {
         let AppState::Main(state) = &mut self.state else {
             return Task::none();
         };
-        let cache = &mut state.available_versions;
-        cache.loading = true;
-        cache.remote.error = None;
-        fetch_task(
-            cache.remote.start(),
-            "Remote versions",
-            state.backend.clone(),
-            |backend| async move { backend.list_remote().await },
-            |request_seq, result| Message::RemoteVersionsFetched {
-                request_seq,
-                result,
-            },
-        )
+        let backend = state.backend.clone();
+        let client = self.http_client.clone();
+        let resource = resource(kind);
+
+        state
+            .available_versions
+            .fetch_mut(kind)
+            .start(|request_seq| {
+                Task::perform(
+                    async move {
+                        retry(&RETRY_DELAYS, || {
+                            run_with_timeout(
+                                FETCH_TIMEOUT,
+                                resource,
+                                fetch(kind, backend.as_ref(), &client),
+                                |error| AppError::version_fetch_failed(resource, error),
+                            )
+                        })
+                        .await
+                    },
+                    move |result| Message::RemoteFetched {
+                        kind,
+                        request_seq,
+                        result: Box::new(result),
+                    },
+                )
+            })
     }
 
-    pub(super) fn handle_remote_versions_fetched(
+    pub(super) fn fetch_all_remote_data(&mut self) -> Task<Message> {
+        Task::batch(RemoteKind::ALL.map(|kind| self.fetch_remote(kind)))
+    }
+
+    /// Store fetched data and queue all of it for saving, so the next start can show it at
+    /// once.
+    pub(super) fn handle_remote_fetched(
         &mut self,
+        kind: RemoteKind,
         request_seq: u64,
-        result: Result<Vec<RemoteVersion>, AppError>,
+        result: Result<RemoteData, AppError>,
     ) {
         let AppState::Main(state) = &mut self.state else {
             return;
         };
         let cache = &mut state.available_versions;
-        if !cache.remote.accept(request_seq) {
-            debug!("Ignoring stale remote versions response {request_seq}");
+        let Some(data) = cache.fetch_mut(kind).finish(request_seq, result) else {
             return;
-        }
-
-        cache.loading = false;
-        match result {
-            Ok(versions) => {
-                cache.set_versions(versions);
-                let env = &state.env;
-                let has_update = env.installed_versions.iter().any(|installed| {
-                    cache
-                        .latest_by_major
-                        .get(&installed.version.major)
-                        .is_some_and(|latest| !env.installed_set.contains(latest))
-                });
-                super::platform::set_update_badge(has_update);
-
-                save_cache(state);
-            }
-            Err(error) => cache.remote.error = Some(error),
-        }
+        };
+        cache.store(data);
+        self.cache_saver.save_later(cache.snapshot());
+        self.refresh_derived();
     }
 
-    pub(super) fn handle_fetch_release_schedule(&mut self) -> Task<Message> {
+    /// Check for a newer Versi, unless a check is running or checks are turned off.
+    pub(super) fn check_for_app_update(&mut self) -> Task<Message> {
         let AppState::Main(state) = &mut self.state else {
             return Task::none();
         };
-        let request = &mut state.available_versions.schedule_fetch;
-        request.error = None;
-        fetch_task(
-            request.start(),
-            "Release schedule",
-            self.http_client.clone(),
-            |client| async move { fetch_release_schedule(&client).await },
-            |request_seq, result| Message::ReleaseScheduleFetched {
-                request_seq,
-                result: Box::new(result),
-            },
-        )
-    }
-
-    pub(super) fn handle_release_schedule_fetched(
-        &mut self,
-        request_seq: u64,
-        result: Result<ReleaseSchedule, AppError>,
-    ) {
-        let AppState::Main(state) = &mut self.state else {
-            return;
-        };
-        let cache = &mut state.available_versions;
-        if !cache.schedule_fetch.accept(request_seq) {
-            debug!("Ignoring stale release schedule response {request_seq}");
-            return;
-        }
-
-        match result {
-            Ok(schedule) => {
-                cache.schedule = Some(schedule);
-                save_cache(state);
-                state.recompute_security_findings();
-            }
-            Err(error) => cache.schedule_fetch.error = Some(error),
-        }
-    }
-
-    pub(super) fn handle_fetch_version_metadata(&mut self) -> Task<Message> {
-        let AppState::Main(state) = &mut self.state else {
+        if self.settings.app_update_behavior == AppUpdateBehavior::DoNotCheck
+            || state.app_update_check.is_loading()
+        {
             return Task::none();
-        };
-        let request = &mut state.available_versions.metadata_fetch;
-        request.error = None;
-        fetch_task(
-            request.start(),
-            "Version metadata",
-            self.http_client.clone(),
-            |client| async move { fetch_version_metadata(&client).await },
-            |request_seq, result| Message::VersionMetadataFetched {
-                request_seq,
-                result: Box::new(result),
-            },
-        )
-    }
-
-    pub(super) fn handle_version_metadata_fetched(
-        &mut self,
-        request_seq: u64,
-        result: Result<HashMap<String, VersionMeta>, AppError>,
-    ) {
-        let AppState::Main(state) = &mut self.state else {
-            return;
-        };
-        let cache = &mut state.available_versions;
-        if !cache.metadata_fetch.accept(request_seq) {
-            debug!("Ignoring stale version metadata response {request_seq}");
-            return;
-        }
-
-        match result {
-            Ok(metadata) => {
-                cache.metadata = Some(Arc::new(metadata));
-                save_cache(state);
-            }
-            Err(error) => cache.metadata_fetch.error = Some(error),
-        }
-    }
-
-    pub(super) fn handle_fetch_security_advisories(&mut self) -> Task<Message> {
-        let AppState::Main(state) = &mut self.state else {
-            return Task::none();
-        };
-        let request = &mut state.available_versions.security_fetch;
-        request.error = None;
-        fetch_task(
-            request.start(),
-            "Security advisories",
-            self.http_client.clone(),
-            |client| async move { fetch_security_advisories(&client).await },
-            |request_seq, result| Message::SecurityAdvisoriesFetched {
-                request_seq,
-                result: Box::new(result),
-            },
-        )
-    }
-
-    pub(super) fn handle_security_advisories_fetched(
-        &mut self,
-        request_seq: u64,
-        result: Result<HashMap<String, SecurityAdvisory>, AppError>,
-    ) {
-        let AppState::Main(state) = &mut self.state else {
-            return;
-        };
-        let cache = &mut state.available_versions;
-        if !cache.security_fetch.accept(request_seq) {
-            debug!("Ignoring stale security advisories response {request_seq}");
-            return;
-        }
-
-        // A failed check counts too, so it is not repeated on every tick.
-        cache.security_last_checked_at = Some(Instant::now());
-        match result {
-            Ok(advisories) => {
-                cache.set_security_advisories(Arc::new(advisories));
-                save_cache(state);
-                state.recompute_security_findings();
-            }
-            Err(error) => cache.security_fetch.error = Some(error),
-        }
-    }
-
-    pub(super) fn handle_check_for_app_update(&mut self) -> Task<Message> {
-        if self.settings.app_update_behavior == AppUpdateBehavior::DoNotCheck {
-            return Task::none();
-        }
-
-        if let AppState::Main(state) = &mut self.state {
-            if state.app_update_check_in_flight {
-                return Task::none();
-            }
-            state.app_update_check_in_flight = true;
         }
 
         let client = self.http_client.clone();
-        Task::perform(
-            async move {
-                run_with_timeout(
-                    FETCH_TIMEOUT,
-                    "Check for app update",
-                    check_for_update(&client, env!("CARGO_PKG_VERSION")),
-                    |error| AppError::update_check_failed("App", error),
-                )
-                .await
-            },
-            |result| Message::AppUpdateChecked(Box::new(result)),
-        )
+        state.app_update_check.start(|request_seq| {
+            Task::perform(
+                async move {
+                    run_with_timeout(
+                        FETCH_TIMEOUT,
+                        "Check for app update",
+                        check_for_update(&client, env!("CARGO_PKG_VERSION")),
+                        |error| AppError::update_check_failed("App", error),
+                    )
+                    .await
+                },
+                move |result| Message::AppUpdateChecked {
+                    request_seq,
+                    result: Box::new(result),
+                },
+            )
+        })
     }
 
     pub(super) fn handle_app_update_checked(
         &mut self,
+        request_seq: u64,
         result: Result<Option<AppUpdate>, AppError>,
     ) -> Task<Message> {
         let AppState::Main(state) = &mut self.state else {
             return Task::none();
         };
-        state.app_update_check_in_flight = false;
-        state.app_update_last_checked_at = Some(Instant::now());
-
-        let behavior = self.settings.app_update_behavior;
-        if behavior == AppUpdateBehavior::DoNotCheck {
-            state.app_update = None;
+        let Some(update) = state.app_update_check.finish(request_seq, result) else {
             return Task::none();
-        }
+        };
+        state.app_update = update;
 
-        match result {
-            Ok(update) => {
-                let auto_start = behavior == AppUpdateBehavior::AutomaticallyUpdate
-                    && update.as_ref().is_some_and(|u| u.download_url.is_some())
-                    && matches!(
-                        state.app_update_state,
-                        AppUpdateState::Idle | AppUpdateState::Failed(_)
-                    );
-                state.app_update = update;
-                if auto_start {
-                    return Task::done(Message::StartAppUpdate);
-                }
-            }
-            Err(error) => debug!("App update check failed: {error}"),
+        if self.settings.app_update_behavior == AppUpdateBehavior::AutomaticallyUpdate {
+            self.handle_start_app_update()
+        } else {
+            Task::none()
         }
-        Task::none()
     }
 
-    pub(super) fn handle_check_for_backend_update(&mut self) -> Task<Message> {
-        let AppState::Main(state) = &self.state else {
+    pub(super) fn check_for_backend_update(&mut self) -> Task<Message> {
+        let AppState::Main(state) = &mut self.state else {
             return Task::none();
         };
-        let Some(version) = state.backend_detection.version.clone() else {
+        let Some(version) = state.backend_version.clone() else {
             return Task::none();
         };
-        let detection = state.backend_detection.clone();
+        let repo = state.backend_kind.provider().release_repo();
         let client = self.http_client.clone();
-        let provider = self.provider_for_kind(state.backend_name);
-        Task::perform(
-            async move {
-                provider
-                    .check_for_update(&client, &version, &detection)
+        state.backend_update_check.start(|request_seq| {
+            Task::perform(
+                async move {
+                    run_with_timeout(
+                        FETCH_TIMEOUT,
+                        "Check for backend update",
+                        check_github_backend_update(&client, repo, &version),
+                        |error| AppError::update_check_failed("Backend", error),
+                    )
                     .await
-                    .map_err(|error| AppError::update_check_failed("Backend", error))
-            },
-            |result| Message::BackendUpdateChecked(Box::new(result)),
-        )
+                },
+                move |result| Message::BackendUpdateChecked {
+                    request_seq,
+                    result: Box::new(result),
+                },
+            )
+        })
     }
 
     pub(super) fn handle_backend_update_checked(
         &mut self,
+        request_seq: u64,
         result: Result<Option<BackendUpdate>, AppError>,
     ) {
-        if let AppState::Main(state) = &mut self.state {
-            match result {
-                Ok(update) => state.backend_update = update,
-                Err(error) => debug!("Backend update check failed: {error}"),
-            }
+        if let AppState::Main(state) = &mut self.state
+            && let Some(update) = state.backend_update_check.finish(request_seq, result)
+        {
+            state.backend_update = update;
         }
     }
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    use versi_backend::NodeVersion;
+
+    use super::super::test_app;
+    use crate::error::AppError;
+    use crate::settings::AppUpdateBehavior;
+    use crate::state::{RemoteData, RemoteKind};
+    use crate::test_fixtures::{advisories, installed, remote, schedule_with_eol_major};
+
+    fn sample(kind: RemoteKind) -> RemoteData {
+        match kind {
+            RemoteKind::Versions => RemoteData::Versions(vec![remote("v22.10.0", None)]),
+            RemoteKind::Schedule => RemoteData::Schedule(schedule_with_eol_major(16)),
+            RemoteKind::Metadata => RemoteData::Metadata(HashMap::new()),
+            RemoteKind::Advisories => RemoteData::Advisories(advisories("22.x", "^22.5.0")),
+        }
+    }
+
+    #[test]
+    fn a_newer_fetch_makes_the_response_to_the_older_one_stale() {
+        let mut app = test_app();
+
+        let _ = app.fetch_all_remote_data();
+        let _ = app.fetch_all_remote_data();
+        for kind in RemoteKind::ALL {
+            app.handle_remote_fetched(kind, 1, Ok(sample(kind)));
+        }
+
+        let cache = &app.main_state().available_versions;
+        assert!(
+            RemoteKind::ALL
+                .iter()
+                .all(|kind| cache.fetch(*kind).is_loading())
+        );
+        assert!(cache.versions.is_empty());
+        assert!(cache.schedule.is_none());
+        assert!(cache.metadata.is_none());
+        assert!(cache.security_advisories.is_none());
+
+        for kind in RemoteKind::ALL {
+            app.handle_remote_fetched(kind, 2, Ok(sample(kind)));
+        }
+
+        let cache = &app.main_state().available_versions;
+        assert!(
+            !RemoteKind::ALL
+                .iter()
+                .any(|kind| cache.fetch(*kind).is_loading())
+        );
+        assert_eq!(cache.latest_by_major[&22], NodeVersion::new(22, 10, 0));
+        assert!(cache.schedule.is_some());
+        assert!(cache.metadata.is_some());
+        assert!(cache.security_advisories.is_some());
+    }
+
+    #[test]
+    fn fetched_data_updates_the_available_updates_and_the_security_findings() {
+        let mut app = test_app();
+        app.main_state_mut().env.update_versions(vec![
+            installed("v22.3.0", true),
+            installed("v16.20.0", false),
+        ]);
+
+        let _ = app.fetch_all_remote_data();
+        app.handle_remote_fetched(RemoteKind::Schedule, 1, Ok(sample(RemoteKind::Schedule)));
+        let findings = &app.main_state().security_findings;
+        assert_eq!(findings.len(), 1);
+        assert!(findings[&NodeVersion::new(16, 20, 0)].is_eol);
+
+        app.handle_remote_fetched(
+            RemoteKind::Advisories,
+            1,
+            Ok(sample(RemoteKind::Advisories)),
+        );
+        let findings = &app.main_state().security_findings;
+        assert_eq!(findings.len(), 2);
+        assert_eq!(findings[&NodeVersion::new(22, 3, 0)].advisory_ids, ["163"]);
+
+        assert_eq!(app.main_state().update_for(22), None);
+        app.handle_remote_fetched(RemoteKind::Versions, 1, Ok(sample(RemoteKind::Versions)));
+        let update = app
+            .main_state()
+            .update_for(22)
+            .expect("Node 22 has an update");
+        assert_eq!(update.to, NodeVersion::new(22, 10, 0));
+    }
+
+    #[test]
+    fn failed_fetch_keeps_the_data_and_is_not_retried_at_once() {
+        let mut app = test_app();
+        let failed = || AppError::version_fetch_failed("test", "offline".to_string());
+
+        let _ = app.fetch_remote(RemoteKind::Versions);
+        app.handle_remote_fetched(RemoteKind::Versions, 1, Ok(sample(RemoteKind::Versions)));
+        let _ = app.fetch_remote(RemoteKind::Versions);
+        app.handle_remote_fetched(RemoteKind::Versions, 2, Err(failed()));
+        let _ = app.fetch_remote(RemoteKind::Advisories);
+        app.handle_remote_fetched(RemoteKind::Advisories, 1, Err(failed()));
+
+        let cache = &app.main_state().available_versions;
+        assert_eq!(cache.versions.len(), 1);
+        assert_eq!(cache.fetch(RemoteKind::Versions).error, Some(failed()));
+        let advisories = cache.fetch(RemoteKind::Advisories);
+        assert_eq!(advisories.error, Some(failed()));
+        assert!(!advisories.is_due(Duration::from_secs(3600)));
+    }
+
+    #[test]
+    fn turning_update_checks_off_drops_the_check_in_flight_and_the_known_update() {
+        let update = || versi_core::AppUpdate {
+            latest_version: "0.9.1".to_string(),
+            release_url: "https://example.com/release".to_string(),
+            download: None,
+        };
+        let mut app = test_app();
+
+        let _ = app.check_for_app_update();
+        let _ = app.handle_app_update_checked(1, Ok(Some(update())));
+        assert!(app.main_state().app_update.is_some());
+
+        let _ = app.check_for_app_update();
+        let _ = app.handle_app_update_behavior_changed(AppUpdateBehavior::DoNotCheck);
+        let _ = app.handle_app_update_checked(2, Ok(Some(update())));
+        assert!(app.main_state().app_update.is_none());
+        assert!(!app.main_state().app_update_check.is_loading());
+    }
+}

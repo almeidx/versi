@@ -55,6 +55,18 @@ pub fn push<'a>(
         .style(theme::push)
 }
 
+/// A button of the bottom row of a dialog or wizard, in the given `theme` button style.
+pub fn dialog_button<'a>(
+    label: impl text::IntoFragment<'a>,
+    on_press: Option<Message>,
+    style: fn(&iced::Theme, button::Status) -> button::Style,
+) -> iced::widget::Button<'a, Message> {
+    button(text(label).size(theme::TEXT_SMALL))
+        .on_press_maybe(on_press)
+        .padding([6, 14])
+        .style(style)
+}
+
 pub fn link<'a>(label: impl text::IntoFragment<'a>, on_press: Message) -> Element<'a, Message> {
     button(text(label).size(theme::TEXT_SMALL))
         .on_press(on_press)
@@ -79,11 +91,12 @@ pub fn external_link<'a>(label: impl text::IntoFragment<'a>, url: &str) -> Eleme
     .into()
 }
 
-pub fn check(
-    label: &str,
+/// A checkbox; disabled when `on_toggle` is `None`.
+pub fn check<'a>(
+    label: &'a str,
     checked: bool,
-    on_toggle: Option<fn(bool) -> Message>,
-) -> Element<'_, Message> {
+    on_toggle: Option<impl Fn(bool) -> Message + 'a>,
+) -> Element<'a, Message> {
     checkbox(checked)
         .label(label)
         .on_toggle_maybe(on_toggle)

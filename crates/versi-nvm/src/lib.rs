@@ -1,5 +1,4 @@
 mod backend;
-mod detection;
 mod provider;
 mod version;
 

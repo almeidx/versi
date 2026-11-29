@@ -1,24 +1,22 @@
 //! Modal dialogs: quick-action confirmations, version details and the shortcut list.
 
-use iced::widget::{button, center, column, container, mouse_area, opaque, row, scrollable, text};
+use iced::widget::{center, column, container, mouse_area, opaque, row, scrollable, text};
 use iced::{Alignment, Element, Length};
 use versi_backend::NodeVersion;
 
+use crate::format::count;
 use crate::message::Message;
+use crate::shortcuts::SHORTCUTS;
 use crate::state::{MainState, Modal};
 use crate::{plan, theme};
 
-use super::widgets::{self, fill, gap, heading, muted, push};
+use super::widgets::{self, dialog_button, fill, gap, heading, muted};
 
 pub fn overlay<'a>(state: &'a MainState, modal: &'a Modal) -> Element<'a, Message> {
     let content = match modal {
         Modal::UpdateAll { remove_old } => update_all(state, *remove_old),
         Modal::CleanUp { older, end_of_life } => clean_up(state, *older, *end_of_life),
-        Modal::ConfirmRemove {
-            title,
-            note,
-            versions,
-        } => confirm_remove(title, *note, versions),
+        Modal::ConfirmRemove { title, versions } => confirm_remove(state, title, versions),
         Modal::VersionDetail(version) => version_detail(state, *version),
         Modal::KeyboardShortcuts => keyboard_shortcuts(),
     };
@@ -30,7 +28,7 @@ pub fn overlay<'a>(state: &'a MainState, modal: &'a Modal) -> Element<'a, Messag
 
     opaque(
         mouse_area(center(opaque(dialog)).padding(24).style(theme::backdrop))
-            .on_press(Message::CloseModal),
+            .on_press(Message::Dismiss),
     )
 }
 
@@ -41,24 +39,13 @@ fn title<'a>(label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
 fn buttons(confirm: iced::widget::Button<'_, Message>) -> Element<'_, Message> {
     row![
         fill(),
-        push("Cancel", Some(Message::CloseModal)).padding([6, 14]),
-        confirm.padding([6, 14]),
+        dialog_button("Cancel", Some(Message::Dismiss), theme::push),
+        confirm,
     ]
     .spacing(8)
     .into()
 }
 
-fn confirm_button<'a>(
-    label: String,
-    on_press: Option<Message>,
-    style: fn(&iced::Theme, button::Status) -> button::Style,
-) -> iced::widget::Button<'a, Message> {
-    button(text(label).size(theme::TEXT_SMALL))
-        .on_press_maybe(on_press)
-        .style(style)
-}
-
-/// A bordered, scrollable list of lines.
 fn list(lines: Vec<Element<'_, Message>>) -> Element<'_, Message> {
     container(
         scrollable(
@@ -81,18 +68,9 @@ fn version_lines<'a>(versions: &[NodeVersion]) -> Vec<Element<'a, Message>> {
         .collect()
 }
 
-fn count(versions: usize) -> String {
-    if versions == 1 {
-        "1 version".to_string()
-    } else {
-        format!("{versions} versions")
-    }
-}
-
 fn update_all(state: &MainState, remove_old: bool) -> Element<'_, Message> {
-    let installed = &state.env.installed_versions;
-    let updates = plan::updates(installed, &state.available_versions.latest_by_major);
-    let steps = plan::update_steps(installed, &updates, remove_old);
+    let updates = &state.updates;
+    let steps = plan::update_steps(&state.env.installed_versions, updates, remove_old);
 
     let lines = updates
         .iter()
@@ -142,8 +120,8 @@ fn update_all(state: &MainState, remove_old: bool) -> Element<'_, Message> {
 
     content
         .push(gap(4.0))
-        .push(buttons(confirm_button(
-            format!("Update {}", count(updates.len())),
+        .push(buttons(dialog_button(
+            format!("Update {}", count(updates.len(), "version", "versions")),
             (!updates.is_empty()).then_some(Message::ConfirmUpdateAll),
             theme::primary,
         )))
@@ -154,6 +132,7 @@ fn clean_up(state: &MainState, older: bool, end_of_life: bool) -> Element<'_, Me
     let versions = plan::cleanup(
         &state.env.installed_versions,
         state.available_versions.schedule.as_ref(),
+        state.today,
         older,
         end_of_life,
     );
@@ -177,7 +156,10 @@ fn clean_up(state: &MainState, older: bool, end_of_life: bool) -> Element<'_, Me
         content = content.push(muted("Nothing to remove."));
     } else {
         content = content
-            .push(text(format!("Removes {}:", count(versions.len()))))
+            .push(text(format!(
+                "Removes {}:",
+                count(versions.len(), "version", "versions")
+            )))
             .push(list(version_lines(&versions)));
     }
     if let Some(default) = state.env.default_version {
@@ -188,8 +170,8 @@ fn clean_up(state: &MainState, older: bool, end_of_life: bool) -> Element<'_, Me
 
     content
         .push(gap(4.0))
-        .push(buttons(confirm_button(
-            format!("Remove {}", count(versions.len())),
+        .push(buttons(dialog_button(
+            format!("Remove {}", count(versions.len(), "version", "versions")),
             (!versions.is_empty()).then_some(Message::ConfirmCleanUp),
             theme::destructive,
         )))
@@ -197,19 +179,23 @@ fn clean_up(state: &MainState, older: bool, end_of_life: bool) -> Element<'_, Me
 }
 
 fn confirm_remove<'a>(
+    state: &MainState,
     heading: &'a str,
-    note: Option<&'a str>,
     versions: &[NodeVersion],
 ) -> Element<'a, Message> {
     let mut content = column![title(heading)].spacing(10);
-    if let Some(note) = note {
-        content = content.push(text(note));
+    if let Some(default) = state.env.default_version
+        && versions.contains(&default)
+    {
+        content = content.push(text(format!(
+            "{default} is your default version. Removing it leaves no default set."
+        )));
     }
     content
         .push(list(version_lines(versions)))
         .push(gap(4.0))
-        .push(buttons(confirm_button(
-            format!("Remove {}", count(versions.len())),
+        .push(buttons(dialog_button(
+            format!("Remove {}", count(versions.len(), "version", "versions")),
             Some(Message::ConfirmRemove),
             theme::destructive,
         )))
@@ -218,20 +204,17 @@ fn confirm_remove<'a>(
 
 fn version_detail(state: &MainState, version: NodeVersion) -> Element<'_, Message> {
     let remote = &state.available_versions;
-    let meta = remote
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get(&version.to_string()));
+    let meta = remote.meta(version);
 
     let fact = |label: &'static str, value: String| -> Element<'_, Message> {
         row![muted(label).width(80), text(value).size(theme::TEXT_SMALL)].into()
     };
 
     let mut facts = column![].spacing(4);
-    if let Some(codename) = remote.lts_by_version.get(&version) {
-        facts = facts.push(fact("LTS", codename.clone()));
+    if let Some(codename) = remote.lts_codename(version) {
+        facts = facts.push(fact("LTS", codename.to_string()));
     }
-    if let Some(phase) = plan::phase(remote.schedule.as_ref(), version.major) {
+    if let Some(phase) = plan::phase(remote.schedule.as_ref(), version.major, state.today) {
         facts = facts.push(fact("Release line", phase.label().to_string()));
     }
     if let Some(meta) = meta {
@@ -279,7 +262,7 @@ fn version_detail(state: &MainState, version: NodeVersion) -> Element<'_, Messag
             row![
                 widgets::link("Open changelog", Message::OpenChangelog(version)),
                 fill(),
-                push("Close", Some(Message::CloseModal)).padding([6, 14]),
+                dialog_button("Close", Some(Message::Dismiss), theme::push),
             ]
             .align_y(Alignment::Center),
         )
@@ -321,36 +304,21 @@ fn advisory_view<'a>(
 }
 
 fn keyboard_shortcuts<'a>() -> Element<'a, Message> {
-    #[cfg(target_os = "macos")]
-    const MOD: &str = "\u{2318}";
-    #[cfg(not(target_os = "macos"))]
-    const MOD: &str = "Ctrl+";
-
-    let shortcuts = [
-        (format!("{MOD}K"), "Search versions"),
-        (format!("{MOD}R"), "Refresh"),
-        (format!("{MOD}U"), "Update all"),
-        (format!("{MOD},"), "Settings"),
-        (format!("{MOD}W"), "Close window"),
-        ("\u{2191} / \u{2193}".to_string(), "Select version"),
-        ("Enter".to_string(), "Install, or set as default"),
-        ("Delete".to_string(), "Uninstall selected version"),
-        ("Esc".to_string(), "Close dialog, clear search"),
-        ("?".to_string(), "Show this list"),
-    ];
-
-    let rows = shortcuts.into_iter().map(|(key, action)| {
-        row![
-            container(
-                container(text(key).size(theme::TEXT_SMALL))
-                    .padding([1, 6])
-                    .style(theme::key_cap)
-            )
-            .width(90),
-            text(action),
-        ]
-        .align_y(Alignment::Center)
-        .into()
+    let rows = SHORTCUTS.iter().filter_map(|shortcut| {
+        let description = shortcut.description?;
+        Some(
+            row![
+                container(
+                    container(text(shortcut.trigger.label()).size(theme::TEXT_SMALL))
+                        .padding([1, 6])
+                        .style(theme::key_cap)
+                )
+                .width(90),
+                text(description),
+            ]
+            .align_y(Alignment::Center)
+            .into(),
+        )
     });
 
     column![
@@ -359,7 +327,7 @@ fn keyboard_shortcuts<'a>() -> Element<'a, Message> {
         gap(4.0),
         row![
             fill(),
-            push("Close", Some(Message::CloseModal)).padding([6, 14])
+            dialog_button("Close", Some(Message::Dismiss), theme::push)
         ],
     ]
     .spacing(12)

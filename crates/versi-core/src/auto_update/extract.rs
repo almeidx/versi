@@ -9,23 +9,16 @@ use sha2::{Digest, Sha256};
 use super::AutoUpdateError;
 
 pub(super) fn verify_download_checksum(
-    expected_sha256: Option<&str>,
-    asset_name: &str,
+    expected_sha256: &str,
     downloaded_path: &Path,
 ) -> Result<(), AutoUpdateError> {
-    let expected = expected_sha256.ok_or_else(|| {
-        AutoUpdateError::Invalid(format!(
-            "Missing SHA-256 digest for {asset_name}. Refusing to apply unverified update."
-        ))
-    })?;
-
-    if sha256_file(downloaded_path)?.eq_ignore_ascii_case(expected) {
-        info!("Update checksum verified for {asset_name}");
+    if sha256_file(downloaded_path)?.eq_ignore_ascii_case(expected_sha256) {
+        info!("Update checksum verified");
         Ok(())
     } else {
-        Err(AutoUpdateError::Invalid(format!(
-            "Checksum mismatch for {asset_name}. Refusing to apply update."
-        )))
+        Err(AutoUpdateError::Invalid(
+            "Checksum mismatch for the downloaded update. Refusing to apply it.".to_string(),
+        ))
     }
 }
 
@@ -175,18 +168,12 @@ mod tests {
         let path = temp.path().join("payload.bin");
         std::fs::write(&path, b"versi").expect("file should be written");
 
-        let verify = |expected| verify_download_checksum(expected, "payload.bin", &path);
+        let verify = |expected| verify_download_checksum(expected, &path);
 
-        assert!(
-            verify(Some(
-                "50639D63848D275A7EFCD04478DE62CA0DF8F35DFD75BE490E4FCAE667ECD436"
-            ))
-            .is_ok()
-        );
+        assert!(verify("50639D63848D275A7EFCD04478DE62CA0DF8F35DFD75BE490E4FCAE667ECD436").is_ok());
         assert!(matches!(
-            verify(Some("0000dead")),
+            verify("0000dead"),
             Err(AutoUpdateError::Invalid(_))
         ));
-        assert!(matches!(verify(None), Err(AutoUpdateError::Invalid(_))));
     }
 }

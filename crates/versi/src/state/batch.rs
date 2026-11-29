@@ -1,6 +1,6 @@
 use super::Operation;
 
-/// A quick action in progress: a fixed set of queued operations tracked as one unit.
+/// The quick actions in progress: queued operations tracked as one unit.
 #[derive(Debug, Clone)]
 pub struct Batch {
     /// Shown in the status bar, e.g. "Updating".
@@ -17,6 +17,12 @@ impl Batch {
             total: steps.len(),
             remaining: steps,
         }
+    }
+
+    /// Adds the steps of a quick action started while this one runs.
+    pub fn extend(&mut self, steps: Vec<Operation>) {
+        self.total += steps.len();
+        self.remaining.extend(steps);
     }
 
     pub fn done(&self) -> usize {

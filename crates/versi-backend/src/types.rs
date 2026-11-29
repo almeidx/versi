@@ -60,32 +60,6 @@ pub struct InstalledVersion {
 pub struct RemoteVersion {
     pub version: NodeVersion,
     pub lts_codename: Option<String>,
-    pub is_latest: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct VersionGroup {
-    pub major: u32,
-    pub versions: Vec<InstalledVersion>,
-    pub is_expanded: bool,
-}
-
-impl VersionGroup {
-    /// Group versions by major, newest major and newest version first.
-    #[must_use]
-    pub fn from_versions(versions: &[InstalledVersion]) -> Vec<Self> {
-        let mut sorted: Vec<&InstalledVersion> = versions.iter().collect();
-        sorted.sort_by_key(|v| std::cmp::Reverse(v.version));
-
-        sorted
-            .chunk_by(|a, b| a.version.major == b.version.major)
-            .map(|group| VersionGroup {
-                major: group[0].version.major,
-                versions: group.iter().copied().cloned().collect(),
-                is_expanded: true,
-            })
-            .collect()
-    }
 }
 
 #[cfg(test)]
@@ -114,49 +88,5 @@ mod tests {
         ] {
             assert!(input.parse::<NodeVersion>().is_err(), "{input:?}");
         }
-    }
-
-    #[test]
-    fn orders_by_major_then_minor_then_patch() {
-        let mut versions = [
-            NodeVersion::new(20, 11, 1),
-            NodeVersion::new(18, 20, 9),
-            NodeVersion::new(20, 2, 30),
-            NodeVersion::new(20, 11, 0),
-        ];
-        versions.sort();
-        assert_eq!(
-            versions.map(|v| v.to_string()),
-            ["v18.20.9", "v20.2.30", "v20.11.0", "v20.11.1"]
-        );
-    }
-
-    #[test]
-    fn groups_by_major_newest_first() {
-        let versions = ["v20.10.0", "v18.19.0", "v20.11.0"].map(|version| InstalledVersion {
-            version: version.parse().unwrap(),
-            is_default: false,
-        });
-
-        let groups = VersionGroup::from_versions(&versions);
-        let summary: Vec<_> = groups
-            .iter()
-            .map(|g| {
-                let versions: Vec<_> = g.versions.iter().map(|v| v.version.to_string()).collect();
-                (g.major, g.is_expanded, versions)
-            })
-            .collect();
-
-        assert_eq!(
-            summary,
-            [
-                (
-                    20,
-                    true,
-                    vec!["v20.11.0".to_string(), "v20.10.0".to_string()]
-                ),
-                (18, true, vec!["v18.19.0".to_string()]),
-            ]
-        );
     }
 }

@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::Output;
 
 use tokio::process::Command;
@@ -36,47 +37,29 @@ pub fn command_output_to_result(output: &Output) -> Result<String, BackendError>
     })
 }
 
-/// Download `script_path` from the latest release of a GitHub repository
-/// (verified through the GitHub Contents API) and run it with bash.
-///
-/// # Errors
-///
-/// Returns [`BackendError::InstallFailed`] when downloading or executing the
-/// script fails.
-pub async fn run_github_install_script(
-    owner: &str,
-    repo: &str,
-    script_path: &str,
-    label: &str,
-) -> Result<(), BackendError> {
-    let dest = versi_core::temp_script_path(label)
-        .map_err(|error| BackendError::install_failed("create temp script", error.to_string()))?;
-    let result = async {
-        versi_core::download_github_install_script(owner, repo, script_path, &dest)
-            .await
-            .map_err(|error| {
-                BackendError::install_failed(
-                    "download installer script",
-                    format!("failed to download installer script from GitHub: {error}"),
-                )
-            })?;
-        Command::new("bash")
-            .arg(&dest)
-            .status()
-            .await
-            .map_err(BackendError::from)
-    }
-    .await;
-    let _ = tokio::fs::remove_file(&dest).await;
+/// Run `<path> --version` and return the version it prints: the first word that starts with
+/// a digit (`fnm 1.38.1` gives `1.38.1`).
+pub async fn cli_version(path: &Path) -> Option<String> {
+    let output = Command::new(path)
+        .arg("--version")
+        .output()
+        .await
+        .inspect_err(|error| log::debug!("Failed to run {} --version: {error}", path.display()))
+        .ok()?;
 
-    if result?.success() {
-        Ok(())
-    } else {
-        Err(BackendError::install_failed(
-            "run installer script",
-            format!("{label} installation script failed"),
-        ))
+    if !output.status.success() {
+        log::debug!(
+            "{} --version exited with {:?}",
+            path.display(),
+            output.status.code()
+        );
+        return None;
     }
+
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+        .map(str::to_string)
 }
 
 #[cfg(test)]

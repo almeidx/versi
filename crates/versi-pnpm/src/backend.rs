@@ -10,10 +10,11 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use versi_backend::{
-    BackendError, InstallProgress, InstalledVersion, ManagerCapabilities, NodeVersion,
-    RemoteVersion, ShellInitOptions, VersionManager, command_output_to_result,
+    BackendError, InstallProgress, InstalledVersion, NodeVersion, RemoteVersion, ShellType,
+    VersionManager, command_output_to_result,
 };
 
+use crate::detection::{find_pnpm, pnpm_home};
 use crate::remote::fetch_remote_versions;
 
 /// A pnpm installation whose global packages live in `home`.
@@ -26,6 +27,15 @@ pub struct PnpmBackend {
 }
 
 impl PnpmBackend {
+    #[must_use]
+    pub fn detect() -> Option<Self> {
+        let home = pnpm_home();
+        Some(Self {
+            path: find_pnpm(home.as_deref())?,
+            home: home.unwrap_or_default(),
+        })
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(&self.path);
         cmd.args(args)
@@ -140,15 +150,8 @@ impl InstallLog {
 
 #[async_trait]
 impl VersionManager for PnpmBackend {
-    fn name(&self) -> &'static str {
-        "pnpm"
-    }
-
-    fn capabilities(&self) -> ManagerCapabilities {
-        ManagerCapabilities {
-            single_version: true,
-            ..ManagerCapabilities::default()
-        }
+    fn single_version(&self) -> bool {
+        true
     }
 
     async fn list_installed(&self) -> Result<Vec<InstalledVersion>, BackendError> {
@@ -235,17 +238,20 @@ impl VersionManager for PnpmBackend {
         self.install(version, progress_tx).await
     }
 
+    fn shell_config_marker(&self) -> &'static str {
+        "PNPM_HOME"
+    }
+
     /// Puts pnpm's bin directory, where the global Node.js is linked, on `PATH`.
-    fn shell_init_command(&self, shell: &str, _options: &ShellInitOptions) -> Option<String> {
+    fn shell_init_command(&self, shell: ShellType) -> Option<String> {
         let home = self.home.display();
-        match shell {
-            "bash" | "zsh" => Some(format!(
+        Some(match shell {
+            ShellType::Bash | ShellType::Zsh => format!(
                 "export PNPM_HOME=\"{home}\" && case \":$PATH:\" in *\":$PNPM_HOME/bin:\"*) ;; *) export PATH=\"$PNPM_HOME/bin:$PATH\" ;; esac"
-            )),
-            "fish" => Some(format!(
-                "set -gx PNPM_HOME \"{home}\"; and fish_add_path --path \"$PNPM_HOME/bin\""
-            )),
-            _ => None,
-        }
+            ),
+            ShellType::Fish => {
+                format!("set -gx PNPM_HOME \"{home}\"; and fish_add_path --path \"$PNPM_HOME/bin\"")
+            }
+        })
     }
 }

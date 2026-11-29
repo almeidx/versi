@@ -4,167 +4,93 @@ mod environment;
 mod init;
 mod onboarding;
 mod operations;
-mod platform;
-mod settings_save;
+pub(crate) mod platform;
+mod settings;
 mod shell;
 mod tray_handlers;
 mod update;
 mod versions;
 mod window;
 
-use std::collections::HashMap;
-#[cfg(test)]
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::time::Duration;
 
 use iced::{Element, Subscription, Task, Theme};
-
-use versi_backend::BackendProvider;
+use versi_core::AppPaths;
 
 use crate::backend_kind::BackendKind;
+use crate::cache::CacheSnapshot;
 use crate::message::Message;
-use crate::settings::{AppSettings, ThemeSetting, TrayBehavior};
-use crate::state::{AppState, Page};
-#[cfg(test)]
-use crate::state::{MainState, OnboardingState};
+use crate::plan;
+use crate::saver::BackgroundSaver;
+use crate::settings::{AppSettings, ThemeSetting};
+use crate::shortcuts;
+use crate::state::AppState;
 use crate::tray;
 use crate::views;
-#[cfg(test)]
-use versi_backend::BackendDetection;
 
-#[cfg(target_os = "linux")]
-const TICK_INTERVAL_FAST_MS: u64 = 100;
-const TICK_INTERVAL_DEFAULT_MS: u64 = 1000;
-const HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-#[cfg(target_os = "macos")]
-fn cmd_pressed(modifiers: iced::keyboard::Modifiers) -> bool {
-    modifiers.command()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn cmd_pressed(modifiers: iced::keyboard::Modifiers) -> bool {
-    modifiers.control()
-}
-
-/// `captured` is whether a focused widget (the search field) already used the key press.
-fn map_key_press_to_message(
-    key: &iced::keyboard::Key,
-    modifiers: iced::keyboard::Modifiers,
-    captured: bool,
-) -> Option<Message> {
-    use iced::keyboard::Key;
-    use iced::keyboard::key::Named;
-
-    if cmd_pressed(modifiers) {
-        let Key::Character(character) = key else {
-            return None;
-        };
-        return match character.to_ascii_lowercase().as_str() {
-            "k" | "f" => Some(Message::FocusSearch),
-            "r" => Some(Message::RefreshEnvironment),
-            "u" => Some(Message::OpenUpdateAll),
-            "w" => Some(Message::CloseWindow),
-            "," => Some(Message::Navigate(Page::Settings)),
-            _ => None,
-        };
-    }
-
-    match key {
-        Key::Named(Named::Escape) => Some(Message::CloseModal),
-        Key::Named(Named::ArrowUp) => Some(Message::SelectPreviousVersion),
-        Key::Named(Named::ArrowDown) => Some(Message::SelectNextVersion),
-        // The search field submits Enter itself; text fields own Delete and typed characters.
-        _ if captured => None,
-        Key::Named(Named::Enter) => Some(Message::ActivateSelectedVersion),
-        Key::Named(Named::Delete) => Some(Message::UninstallSelectedVersion),
-        Key::Character(character) if character.as_str() == "?" => {
-            Some(Message::ShowKeyboardShortcuts)
-        }
-        _ => None,
-    }
-}
-
-fn keyboard_subscription() -> Subscription<Message> {
-    iced::event::listen_with(|event, status, _id| {
-        if let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) =
-            event
-        {
-            map_key_press_to_message(&key, modifiers, status == iced::event::Status::Captured)
-        } else {
-            None
-        }
-    })
-}
-
-fn window_events_subscription() -> Subscription<Message> {
-    iced::event::listen_with(|event, _status, _id| {
-        if let iced::Event::Window(window_event) = event {
-            Some(Message::WindowEvent(window_event))
-        } else {
-            None
-        }
-    })
-}
+const TICK: Duration = Duration::from_secs(1);
+const ANIMATION_TICK: Duration = Duration::from_millis(16);
+/// How long connecting, or waiting for the next part of a response, may take. The overall
+/// limit of a request is its caller's.
+const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Versi {
-    pub(crate) state: AppState,
-    pub(crate) settings: AppSettings,
-    pub(crate) window_id: Option<iced::window::Id>,
-    pub(crate) pending_minimize: bool,
-    pub(crate) pending_show: bool,
-    pub(crate) window_visible: bool,
-    pub(crate) window_size: Option<iced::Size>,
-    pub(crate) window_position: Option<iced::Point>,
-    pub(crate) http_client: reqwest::Client,
-    pub(crate) providers: HashMap<BackendKind, Arc<dyn BackendProvider>>,
-    pub(crate) provider: Arc<dyn BackendProvider>,
-    pub(crate) system_theme_mode: iced::theme::Mode,
+    state: AppState,
+    settings: AppSettings,
+    paths: AppPaths,
+    settings_saver: BackgroundSaver<AppSettings>,
+    cache_saver: BackgroundSaver<CacheSnapshot>,
+    /// Shows or clears the "updates available" badge on the app's launcher icon.
+    set_update_badge: fn(bool),
+    http_client: reqwest::Client,
+    window_id: Option<iced::window::Id>,
+    /// Whether the window should be showing; applied to the window once it has opened.
+    window_visible: bool,
+    window_size: Option<iced::Size>,
+    window_position: Option<iced::Point>,
+    system_theme_mode: iced::theme::Mode,
 }
 
 impl Versi {
-    pub fn new(settings: AppSettings) -> (Self, Task<Message>) {
-        let should_minimize = settings.start_minimized
-            && settings.tray_behavior != TrayBehavior::Disabled
-            && tray::is_tray_active();
-
-        let http_client = match reqwest::Client::builder()
-            .timeout(HTTP_TIMEOUT)
+    pub fn new(settings: AppSettings, paths: AppPaths) -> (Self, Task<Message>) {
+        let http_client = reqwest::Client::builder()
+            .connect_timeout(HTTP_TIMEOUT)
+            .read_timeout(HTTP_TIMEOUT)
             .user_agent(versi_core::http::USER_AGENT)
             .build()
-        {
-            Ok(client) => client,
-            Err(error) => {
-                log::error!(
-                    "Failed to build HTTP client: {error}. Falling back to default client settings."
-                );
-                reqwest::Client::new()
+            .expect("the HTTP client configuration is static and valid");
+
+        let settings_file = paths.settings_file();
+        let settings_saver = BackgroundSaver::new(move |settings: &AppSettings| {
+            if let Err(error) = settings.save(&settings_file) {
+                log::error!("Failed to save settings: {error}");
             }
-        };
+        });
+        let cache_file = paths.version_cache_file();
+        let cache_saver = BackgroundSaver::new(move |snapshot: &CacheSnapshot| {
+            if let Err(error) = snapshot.save(&cache_file) {
+                log::warn!("Failed to save version cache: {error}");
+            }
+        });
 
-        let fnm_provider: Arc<dyn BackendProvider> = Arc::new(versi_fnm::FnmProvider);
-        let nvm_provider: Arc<dyn BackendProvider> = Arc::new(versi_nvm::NvmProvider);
-
-        let mut providers: HashMap<BackendKind, Arc<dyn BackendProvider>> = HashMap::new();
-        providers.insert(BackendKind::Fnm, fnm_provider.clone());
-        providers.insert(BackendKind::Nvm, nvm_provider);
-        providers.insert(BackendKind::Pnpm, Arc::new(versi_pnpm::PnpmProvider));
-
-        let preferred = settings.preferred_backend.unwrap_or(BackendKind::DEFAULT);
-        let active_provider = providers.get(&preferred).cloned().unwrap_or(fnm_provider);
+        let cache_dir = paths.cache_dir.clone();
+        let cleanup_task = Task::future(async move {
+            versi_core::auto_update::cleanup_leftovers(&cache_dir);
+        })
+        .discard();
 
         let app = Self {
             state: AppState::Loading,
             settings,
+            paths,
+            settings_saver,
+            cache_saver,
+            set_update_badge: platform::set_update_badge,
+            http_client,
             window_id: None,
-            pending_minimize: should_minimize,
-            pending_show: false,
-            window_visible: !should_minimize,
+            window_visible: true,
             window_size: None,
             window_position: None,
-            http_client,
-            providers,
-            provider: active_provider,
             system_theme_mode: iced::theme::Mode::None,
         };
 
@@ -172,7 +98,10 @@ impl Versi {
         let theme_task = iced::system::theme().map(Message::SystemThemeChanged);
         let tray_task = Task::done(Message::InitTray);
 
-        (app, Task::batch([init_task, theme_task, tray_task]))
+        (
+            app,
+            Task::batch([init_task, theme_task, tray_task, cleanup_task]),
+        )
     }
 
     pub fn title(&self) -> String {
@@ -193,10 +122,9 @@ impl Versi {
         match &self.state {
             AppState::Loading => views::loading(),
             AppState::Onboarding(state) => {
-                let backend = state.selected_backend.unwrap_or(self.active_backend_kind());
-                views::onboarding::view(state, backend)
+                views::onboarding::view(state, self.settings.preferred_backend)
             }
-            AppState::Main(state) => views::main(state, &self.settings),
+            AppState::Main(state) => views::main(state, &self.settings, &self.paths),
         }
     }
 
@@ -214,231 +142,120 @@ impl Versi {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let tick_ms = {
-            #[cfg(target_os = "linux")]
-            {
-                if tray::is_tray_active() {
-                    TICK_INTERVAL_FAST_MS
-                } else {
-                    TICK_INTERVAL_DEFAULT_MS
-                }
+        let tray_active = tray::is_tray_active();
+        let tick = iced::time::every(if tray_active {
+            platform::TRAY_TICK
+        } else {
+            TICK
+        })
+        .map(|_| Message::Tick);
+
+        let events = iced::event::listen_with(|event, status, _id| match event {
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                shortcuts::message_for(&key, modifiers, status == iced::event::Status::Captured)
             }
-            #[cfg(not(target_os = "linux"))]
-            {
-                TICK_INTERVAL_DEFAULT_MS
-            }
-        };
-        let tick =
-            iced::time::every(std::time::Duration::from_millis(tick_ms)).map(|_| Message::Tick);
+            iced::Event::Window(event) => Some(Message::WindowEvent(event)),
+            _ => None,
+        });
 
-        let keyboard = keyboard_subscription();
-        let window_events = window_events_subscription();
-
-        let tray_sub =
-            if self.settings.tray_behavior != TrayBehavior::Disabled && tray::is_tray_active() {
-                tray::tray_subscription()
-            } else {
-                Subscription::none()
-            };
-
-        let window_open_sub = iced::window::open_events().map(Message::WindowOpened);
-
-        let animation_tick = if self.is_refresh_animating() {
-            iced::time::every(std::time::Duration::from_millis(16)).map(|_| Message::AnimationTick)
+        let tray_events = if tray_active {
+            tray::subscription().map(Message::TrayEvent)
         } else {
             Subscription::none()
         };
 
-        let theme_changes = iced::system::theme_changes().map(Message::SystemThemeChanged);
+        let is_refresh_animating =
+            matches!(&self.state, AppState::Main(state) if state.refresh_rotation != 0.0);
+        let animation_tick = if is_refresh_animating {
+            iced::time::every(ANIMATION_TICK).map(|_| Message::AnimationTick)
+        } else {
+            Subscription::none()
+        };
 
         Subscription::batch([
             tick,
-            keyboard,
-            window_events,
-            tray_sub,
-            window_open_sub,
+            events,
+            tray_events,
+            iced::window::open_events().map(Message::WindowOpened),
             animation_tick,
-            theme_changes,
+            iced::system::theme_changes().map(Message::SystemThemeChanged),
         ])
     }
 
-    fn is_refresh_animating(&self) -> bool {
-        if let AppState::Main(state) = &self.state {
-            state.refresh_rotation != 0.0
-        } else {
-            false
-        }
-    }
-
-    fn handle_preferred_backend_changed(&mut self, name: BackendKind) -> Task<Message> {
-        self.settings.preferred_backend = Some(name);
-        self.save_settings_with_log();
-
-        if let AppState::Main(state) = &mut self.state {
-            let is_detected = state.detected_backends.contains(&name);
-            if is_detected && state.backend_name != name {
-                if let Some(provider) = self.providers.get(&name) {
-                    self.provider = provider.clone();
-                }
-                self.state = AppState::Loading;
-                return self.build_init_task();
-            }
-        }
-
-        Task::none()
-    }
-
-    pub(crate) fn all_providers(&self) -> Vec<Arc<dyn BackendProvider>> {
-        self.providers.values().cloned().collect()
-    }
-
-    pub(crate) fn provider_for_kind(&self, kind: BackendKind) -> Arc<dyn BackendProvider> {
-        self.providers
-            .get(&kind)
-            .cloned()
-            .unwrap_or_else(|| self.provider.clone())
-    }
-
-    pub(crate) fn active_provider(&self) -> Arc<dyn BackendProvider> {
-        if let AppState::Main(state) = &self.state {
-            self.provider_for_kind(state.backend_name)
-        } else {
-            self.provider.clone()
-        }
-    }
-
-    pub(crate) fn active_backend_kind(&self) -> BackendKind {
-        if let AppState::Main(state) = &self.state {
-            state.backend_name
-        } else {
-            BackendKind::from_name(self.provider.name()).unwrap_or(BackendKind::DEFAULT)
+    /// The backend the app is working with: the active one, or else the one it would set up.
+    fn backend_kind(&self) -> BackendKind {
+        match &self.state {
+            AppState::Main(state) => state.backend_kind,
+            _ => self
+                .settings
+                .preferred_backend
+                .unwrap_or(BackendKind::DEFAULT),
         }
     }
 
     fn build_init_task(&self) -> Task<Message> {
-        Task::perform(
-            init::initialize(self.all_providers(), self.settings.preferred_backend),
-            |result| Message::Initialized(Box::new(result)),
-        )
+        Task::perform(init::initialize(self.backend_kind()), |result| {
+            Message::Initialized(Box::new(result))
+        })
+    }
+
+    /// Detect the backends again and start over with the one to use.
+    fn reinitialize(&mut self) -> Task<Message> {
+        self.state = AppState::Loading;
+        self.build_init_task()
+    }
+
+    /// Brings everything derived from the installed versions and the remote data up to date:
+    /// available updates, security findings, the launcher badge and the tray. Call after any
+    /// of them, or the date, changes.
+    fn refresh_derived(&mut self) {
+        if let AppState::Main(state) = &mut self.state {
+            state.updates = plan::updates(
+                &state.env.installed_versions,
+                &state.available_versions.latest_by_major,
+            );
+            state.recompute_security_findings();
+            (self.set_update_badge)(!state.updates.is_empty());
+        }
+        self.refresh_tray();
     }
 }
 
 #[cfg(test)]
 fn test_app() -> Versi {
-    let fnm_provider: Arc<dyn BackendProvider> = Arc::new(versi_fnm::FnmProvider);
-    let nvm_provider: Arc<dyn BackendProvider> = Arc::new(versi_nvm::NvmProvider);
-
-    let mut providers: HashMap<BackendKind, Arc<dyn BackendProvider>> = HashMap::new();
-    providers.insert(BackendKind::Fnm, fnm_provider.clone());
-    providers.insert(BackendKind::Nvm, nvm_provider);
-    providers.insert(BackendKind::Pnpm, Arc::new(versi_pnpm::PnpmProvider));
-
-    let detection = BackendDetection {
-        path: Some(PathBuf::from("fnm")),
-        version: None,
-        data_dir: None,
-    };
-    let backend = fnm_provider.create_manager(&detection);
-    let main_state = MainState::new(backend, BackendKind::Fnm, detection);
-
     Versi {
-        state: AppState::Main(Box::new(main_state)),
+        state: AppState::Main(Box::new(crate::test_fixtures::main_state())),
         settings: AppSettings::default(),
+        paths: AppPaths {
+            config_dir: "/nonexistent/versi-test/config".into(),
+            cache_dir: "/nonexistent/versi-test/cache".into(),
+            data_dir: "/nonexistent/versi-test/data".into(),
+        },
+        settings_saver: BackgroundSaver::new(|_| {}),
+        cache_saver: BackgroundSaver::new(|_| {}),
+        set_update_badge: |_| {},
+        http_client: reqwest::Client::new(),
         window_id: None,
-        pending_minimize: false,
-        pending_show: false,
         window_visible: true,
         window_size: None,
         window_position: None,
-        http_client: reqwest::Client::new(),
-        providers,
-        provider: fnm_provider,
         system_theme_mode: iced::theme::Mode::None,
     }
 }
 
 #[cfg(test)]
 impl Versi {
-    fn main_state(&self) -> &MainState {
+    fn main_state(&self) -> &crate::state::MainState {
         match &self.state {
             AppState::Main(state) => state,
             other => panic!("expected Main state, got {other:?}"),
         }
     }
 
-    fn main_state_mut(&mut self) -> &mut MainState {
+    fn main_state_mut(&mut self) -> &mut crate::state::MainState {
         match &mut self.state {
             AppState::Main(state) => state,
             other => panic!("expected Main state, got {other:?}"),
         }
-    }
-
-    fn onboarding_state(&self) -> &OnboardingState {
-        match &self.state {
-            AppState::Onboarding(state) => state,
-            other => panic!("expected Onboarding state, got {other:?}"),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use iced::keyboard::key::Named;
-    use iced::keyboard::{Key, Modifiers};
-
-    use super::{map_key_press_to_message, test_app};
-    use crate::error::AppError;
-    use crate::message::Message;
-    use crate::test_fixtures::installed;
-
-    #[test]
-    fn keys_typed_into_the_search_field_do_not_trigger_list_actions() {
-        let none = Modifiers::empty();
-        for key in [
-            Key::Named(Named::Enter),
-            Key::Named(Named::Delete),
-            Key::Character("?".into()),
-        ] {
-            assert!(map_key_press_to_message(&key, none, false).is_some());
-            assert!(map_key_press_to_message(&key, none, true).is_none());
-        }
-
-        assert!(matches!(
-            map_key_press_to_message(&Key::Named(Named::ArrowDown), none, true),
-            Some(Message::SelectNextVersion)
-        ));
-        assert!(matches!(
-            map_key_press_to_message(&Key::Named(Named::Escape), none, true),
-            Some(Message::CloseModal)
-        ));
-    }
-
-    #[test]
-    fn stale_installed_versions_response_is_ignored() {
-        let mut app = test_app();
-        let (stale_seq, _) = app.main_state_mut().env.prepare_load();
-        let (current_seq, _) = app.main_state_mut().env.prepare_load();
-
-        let _ = app.update(Message::EnvironmentLoaded {
-            request_seq: stale_seq,
-            result: Ok(vec![installed("v20.11.0", true)]),
-        });
-        assert!(app.main_state().env.installed_versions.is_empty());
-        assert!(app.main_state().env.loading);
-
-        let _ = app.update(Message::EnvironmentLoaded {
-            request_seq: current_seq,
-            result: Err(AppError::environment_load_failed("boom")),
-        });
-        assert!(app.main_state().env.error.is_some());
-        assert!(!app.main_state().env.loading);
-
-        let (retry_seq, _) = app.main_state_mut().env.prepare_load();
-        let _ = app.update(Message::EnvironmentLoaded {
-            request_seq: retry_seq,
-            result: Ok(vec![installed("v20.11.0", true)]),
-        });
-        assert!(app.main_state().env.error.is_none());
-        assert_eq!(app.main_state().env.installed_versions.len(), 1);
     }
 }

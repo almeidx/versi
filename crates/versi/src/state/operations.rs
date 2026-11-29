@@ -23,32 +23,27 @@ impl Operation {
 /// while no install is active. Pending operations start in the order they were queued.
 #[derive(Debug, Default)]
 pub struct OperationQueue {
-    pub active_installs: Vec<Operation>,
-    pub exclusive_op: Option<Operation>,
-    pub pending: VecDeque<Operation>,
+    active_installs: Vec<Operation>,
+    exclusive_op: Option<Operation>,
+    pending: VecDeque<Operation>,
 }
 
 impl OperationQueue {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Whether `operation` is queued or running.
     pub fn contains(&self, operation: &Operation) -> bool {
-        self.pending.contains(operation)
-            || self.active_installs.contains(operation)
-            || self.exclusive_op.as_ref() == Some(operation)
+        self.pending.contains(operation) || self.running().any(|running| running == operation)
     }
 
     pub fn has_pending_for_version(&self, version: NodeVersion) -> bool {
         self.pending.iter().any(|op| op.version() == version)
     }
 
+    pub fn running(&self) -> impl Iterator<Item = &Operation> {
+        self.active_installs.iter().chain(&self.exclusive_op)
+    }
+
     pub fn active_operation_for(&self, version: NodeVersion) -> Option<&Operation> {
-        self.active_installs
-            .iter()
-            .chain(&self.exclusive_op)
-            .find(|op| op.version() == version)
+        self.running().find(|op| op.version() == version)
     }
 
     pub fn has_active_install(&self, version: NodeVersion) -> bool {
@@ -56,11 +51,15 @@ impl OperationQueue {
             .contains(&Operation::Install { version })
     }
 
+    /// How many operations are queued or running.
+    pub fn len(&self) -> usize {
+        self.pending.len() + self.running().count()
+    }
+
     pub fn enqueue(&mut self, op: Operation) {
         self.pending.push_back(op);
     }
 
-    /// Removes and returns the pending operations matching `predicate`.
     pub fn remove_pending_matching(
         &mut self,
         predicate: impl Fn(&Operation) -> bool,
@@ -71,41 +70,32 @@ impl OperationQueue {
         removed
     }
 
-    pub fn start_install(&mut self, version: NodeVersion) {
-        self.active_installs.push(Operation::Install { version });
-    }
-
-    pub fn start_exclusive(&mut self, op: Operation) {
-        self.exclusive_op = Some(op);
-    }
-
-    pub fn complete_exclusive(&mut self) {
-        self.exclusive_op = None;
-    }
-
-    pub fn remove_completed_install(&mut self, version: NodeVersion) {
-        self.active_installs.retain(|op| op.version() != version);
-    }
-
-    /// Takes what may start now: every install at the front of the queue, or, when no install
-    /// is running or about to start, the exclusive operation at the front.
-    pub fn drain_next(&mut self) -> (Vec<NodeVersion>, Option<Operation>) {
-        let mut installs = Vec::new();
+    /// Makes active, and returns, what may start now: every install at the front of the
+    /// queue, or, when no install is running, the exclusive operation at the front.
+    pub fn start_next(&mut self) -> Vec<Operation> {
         if self.exclusive_op.is_some() {
-            return (installs, None);
+            return Vec::new();
         }
 
-        while let Some(Operation::Install { version }) = self.pending.front().copied() {
+        let mut started = Vec::new();
+        while let Some(install @ Operation::Install { .. }) = self.pending.front().copied() {
             self.pending.pop_front();
-            installs.push(version);
+            started.push(install);
         }
+        self.active_installs.extend(&started);
 
-        let exclusive = if installs.is_empty() && self.active_installs.is_empty() {
-            self.pending.pop_front()
-        } else {
-            None
-        };
-        (installs, exclusive)
+        if self.active_installs.is_empty() {
+            self.exclusive_op = self.pending.pop_front();
+            started.extend(self.exclusive_op);
+        }
+        started
+    }
+
+    pub fn complete(&mut self, operation: &Operation) {
+        self.active_installs.retain(|active| active != operation);
+        if self.exclusive_op.as_ref() == Some(operation) {
+            self.exclusive_op = None;
+        }
     }
 }
 
@@ -126,54 +116,47 @@ mod tests {
         }
     }
 
-    #[test]
-    fn drain_starts_leading_installs_and_holds_back_the_exclusive_behind_them() {
-        let mut queue = OperationQueue::new();
-        for op in [install(22), install(20), uninstall(18), install(16)] {
-            queue.enqueue(op);
+    fn queue(operations: &[Operation]) -> OperationQueue {
+        let mut queue = OperationQueue::default();
+        for operation in operations {
+            queue.enqueue(*operation);
         }
-
-        let (installs, exclusive) = queue.drain_next();
-
-        assert_eq!(
-            installs,
-            vec![NodeVersion::new(22, 0, 0), NodeVersion::new(20, 0, 0)]
-        );
-        assert_eq!(exclusive, None);
-        assert_eq!(queue.pending, [uninstall(18), install(16)]);
+        queue
     }
 
     #[test]
-    fn drain_waits_for_active_installs_before_an_exclusive_operation() {
-        let mut queue = OperationQueue::new();
-        queue.start_install(NodeVersion::new(22, 0, 0));
-        queue.enqueue(uninstall(18));
+    fn leading_installs_start_together_and_the_exclusive_behind_them_waits_for_all_of_them() {
+        let mut queue = queue(&[install(22), install(20), uninstall(18), install(16)]);
 
-        assert_eq!(queue.drain_next(), (vec![], None));
+        assert_eq!(queue.start_next(), [install(22), install(20)]);
+        assert_eq!(queue.len(), 4);
 
-        queue.remove_completed_install(NodeVersion::new(22, 0, 0));
-        assert_eq!(queue.drain_next(), (vec![], Some(uninstall(18))));
+        queue.complete(&install(22));
+        assert_eq!(queue.start_next(), []);
+
+        queue.complete(&install(20));
+        assert_eq!(queue.start_next(), [uninstall(18)]);
+        assert!(queue.contains(&install(16)));
     }
 
     #[test]
-    fn drain_starts_nothing_while_an_exclusive_operation_runs() {
-        let mut queue = OperationQueue::new();
-        queue.start_exclusive(uninstall(18));
-        queue.enqueue(install(22));
+    fn nothing_starts_while_an_exclusive_operation_runs() {
+        let mut queue = queue(&[uninstall(18), install(22)]);
 
-        assert_eq!(queue.drain_next(), (vec![], None));
+        assert_eq!(queue.start_next(), [uninstall(18)]);
+        assert_eq!(queue.start_next(), []);
+
+        queue.complete(&uninstall(18));
+        assert_eq!(queue.start_next(), [install(22)]);
     }
 
     #[test]
     fn remove_pending_matching_keeps_the_order_of_the_rest() {
-        let mut queue = OperationQueue::new();
-        for op in [install(22), uninstall(18), install(16)] {
-            queue.enqueue(op);
-        }
+        let mut queue = queue(&[install(22), uninstall(18), install(16)]);
 
         let removed = queue.remove_pending_matching(|op| matches!(op, Operation::Install { .. }));
 
         assert_eq!(removed, vec![install(22), install(16)]);
-        assert_eq!(queue.pending, [uninstall(18)]);
+        assert_eq!(queue.start_next(), [uninstall(18)]);
     }
 }

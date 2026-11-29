@@ -2,14 +2,11 @@ use std::fs::{File, TryLockError};
 use std::path::Path;
 
 use thiserror::Error;
-use versi_core::AppPaths;
 
 #[derive(Debug, Error)]
 pub enum AcquireError {
     #[error("another Versi instance is already running")]
     AlreadyRunning,
-    #[error("failed to resolve application paths: {0}")]
-    Paths(#[from] versi_core::AppPathsError),
     #[error("failed to lock the instance file: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -20,19 +17,13 @@ pub struct SingleInstance {
 }
 
 impl SingleInstance {
-    pub fn acquire() -> Result<Self, AcquireError> {
-        let paths = AppPaths::new()?;
-        paths.ensure_dirs()?;
-        Self::acquire_at(&paths.data_dir.join("instance.lock"))
-    }
-
-    fn acquire_at(path: &Path) -> Result<Self, AcquireError> {
+    pub fn acquire(lock_file: &Path) -> Result<Self, AcquireError> {
         let file = File::options()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(path)?;
+            .open(lock_file)?;
 
         match file.try_lock() {
             Ok(()) => Ok(Self { _lock_file: file }),
@@ -51,13 +42,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let lock_path = dir.path().join("instance.lock");
 
-        let first = SingleInstance::acquire_at(&lock_path).unwrap();
+        let first = SingleInstance::acquire(&lock_path).unwrap();
         assert!(matches!(
-            SingleInstance::acquire_at(&lock_path),
+            SingleInstance::acquire(&lock_path),
             Err(AcquireError::AlreadyRunning)
         ));
 
         drop(first);
-        assert!(SingleInstance::acquire_at(&lock_path).is_ok());
+        assert!(SingleInstance::acquire(&lock_path).is_ok());
     }
 }

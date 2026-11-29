@@ -16,6 +16,7 @@ pub enum AppPathsError {
     DataDirUnavailable,
 }
 
+#[derive(Debug, Clone)]
 pub struct AppPaths {
     pub config_dir: PathBuf,
     pub cache_dir: PathBuf,
@@ -54,6 +55,11 @@ impl AppPaths {
     #[must_use]
     pub fn log_file(&self) -> PathBuf {
         self.data_dir.join("debug.log")
+    }
+
+    #[must_use]
+    pub fn instance_lock_file(&self) -> PathBuf {
+        self.data_dir.join("instance.lock")
     }
 
     /// Ensure all application directories exist on disk.

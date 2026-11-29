@@ -11,24 +11,29 @@ are easy to break across crates.
 
 ## Workspace boundaries
 
-- `crates/versi-backend` defines `BackendProvider`, `VersionManager`, and shared
-  backend types. GUI and shell code must depend on these abstractions, not a
-  concrete backend crate.
+- `crates/versi-backend` defines `BackendProvider`, `VersionManager`, the shared
+  backend types (versions, shells, shell-init flags), and the process and
+  installer helpers backends share. GUI and shell code must depend on these
+  abstractions, not a concrete backend crate.
 - `crates/versi-{fnm,nvm,pnpm}` contain backend-specific detection, commands,
-  parsing, and update behavior.
+  parsing, and shell integration.
 - `crates/versi-shell` owns shell detection, configuration, and verification.
-  Keep it parameterized by backend-specific labels, markers, and binaries.
+  Keep it parameterized by backend-specific labels, markers, binaries, and
+  flags.
 - `crates/versi-core` owns backend-independent remote metadata, application
   update logic, and the application's identifiers and data paths.
 - `crates/versi` owns the Iced application. State lives under `state/`, events
   in `message.rs`, the single `update` match in `app/update.rs` with handlers
   under `app/`, rendering under `views/`, and every colour and widget style in
-  `theme.rs`. `plan.rs` holds the pure logic behind the quick actions.
+  `theme.rs`. `plan.rs` holds the pure logic behind the quick actions and
+  `shortcuts.rs` the keyboard shortcuts, for both the key handler and the
+  shortcut list.
 
-When adding a backend, implement the backend traits, add its `BackendKind`, wire
-provider construction/detection, and cover any settings, shell, and UI surfaces
-that enumerate supported backends. Use an existing backend as a behavioral
-reference without leaking its command syntax into shared crates.
+When adding a backend, implement the backend traits and add it to `BackendKind`
+(`ALL` and `provider()`); everything that enumerates or looks up backends goes
+through those two. What a backend offers the UI (shell-init flags, a single
+global version) it declares through `VersionManager`. Use an existing backend as
+a behavioral reference without leaking its command syntax into shared crates.
 
 ## Application invariants
 
@@ -37,8 +42,9 @@ reference without leaking its command syntax into shared crates.
   renderings of state.
 - Every install, uninstall, and set-default goes through the operation queue.
   Installs may run concurrently; uninstall and set-default are exclusive. Quick
-  actions (Update All, Clean Up, per-major removal) queue their steps as one
-  batch, and the first failed step cancels the steps that have not started.
+  actions (Update All, Clean Up, per-major update and removal) queue their steps
+  as one batch, one started meanwhile joins it, and the first failed step
+  cancels the steps that have not started.
 - Quick actions never uninstall the default version unless the user named it
   explicitly in a confirmation dialog.
 - Preserve typed errors through backend, shell, platform, and application
@@ -50,8 +56,20 @@ reference without leaking its command syntax into shared crates.
 - Use inline state, disabled controls, or contextual text for actionable UI
   feedback. Failed asynchronous operations are reported in the strip above the
   status bar.
-- Keep platform-specific code behind existing modules and `cfg` boundaries;
-  avoid spreading OS checks through shared application logic.
+- Keep platform-specific code behind `app/platform` (and `versi-core` for what
+  the update and advisory data call the platform); avoid spreading OS checks
+  through shared application logic.
+- `main` resolves the application paths once and passes them down, and the app
+  owns the background savers that write settings and the version cache. Nothing
+  else looks paths up, so tests run handlers without touching the user's files.
+- Whatever is derived from the installed versions, the remote data, or the date
+  (available updates, security findings, launcher badge, tray) is brought up to
+  date in `Versi::refresh_derived`; call it after changing any of them.
+- A request that a newer one can supersede is a `FetchState`: it numbers the
+  requests, drops stale responses, and aborts what it abandons.
+- The app builds the HTTP client, with the user agent, and passes it to the
+  library crates. Only a `VersionManager` query that needs the network builds
+  its own, as the trait hands it none.
 
 ## UI conventions
 

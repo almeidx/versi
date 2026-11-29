@@ -1,11 +1,13 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use versi_core::AppPaths;
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use versi_backend::ShellFlag;
 
 use crate::backend_kind::BackendKind;
-use crate::fs_utils::quarantine_invalid_file;
+use crate::fs_utils::{quarantine_invalid_file, write_atomic};
+
+/// Shell-init flags the user turned on or off, by [`ShellFlag::key`].
+type ShellFlags = BTreeMap<String, bool>;
 
 /// User preferences. Every field has a default, and unknown fields are ignored, so files
 /// written by older or newer releases keep loading.
@@ -17,15 +19,12 @@ pub struct AppSettings {
     pub start_minimized: bool,
     pub launch_at_login: bool,
 
-    #[serde(
-        deserialize_with = "deserialize_backend_shell_options",
-        serialize_with = "serialize_backend_shell_options"
-    )]
-    pub backend_shell_options: HashMap<BackendKind, ShellOptions>,
+    #[serde(deserialize_with = "deserialize_backend_shell_options")]
+    backend_shell_options: HashMap<BackendKind, ShellFlags>,
 
     /// Pre-multi-backend location of the fnm shell options; migrated on load.
     #[serde(skip_serializing)]
-    shell_options: Option<ShellOptions>,
+    shell_options: Option<ShellFlags>,
 
     #[serde(deserialize_with = "deserialize_preferred_backend")]
     pub preferred_backend: Option<BackendKind>,
@@ -35,39 +34,22 @@ pub struct AppSettings {
     pub window_geometry: Option<WindowGeometry>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ShellOptions {
-    pub use_on_cd: bool,
-    pub resolve_engines: bool,
-    pub corepack_enabled: bool,
-}
-
-impl Default for ShellOptions {
-    fn default() -> Self {
-        Self {
-            use_on_cd: true,
-            resolve_engines: false,
-            corepack_enabled: false,
-        }
-    }
-}
-
+/// Settings written by older releases may name a backend that no longer
+/// exists; its options are dropped instead of rejecting the whole file.
 fn deserialize_backend_shell_options<'de, D>(
     deserializer: D,
-) -> Result<HashMap<BackendKind, ShellOptions>, D::Error>
+) -> Result<HashMap<BackendKind, ShellFlags>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let raw = HashMap::<String, ShellOptions>::deserialize(deserializer)?;
+    let raw = HashMap::<String, ShellFlags>::deserialize(deserializer)?;
     Ok(raw
         .into_iter()
-        .filter_map(|(name, options)| BackendKind::from_name(&name).map(|kind| (kind, options)))
+        .filter_map(|(name, flags)| BackendKind::from_name(&name).map(|kind| (kind, flags)))
         .collect())
 }
 
-/// Settings written by older releases may name a backend that no longer
-/// exists; treat it as unset instead of rejecting the whole file.
+/// Like the shell options, a backend that no longer exists reads as unset.
 fn deserialize_preferred_backend<'de, D>(deserializer: D) -> Result<Option<BackendKind>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -76,70 +58,27 @@ where
     Ok(raw.as_deref().and_then(BackendKind::from_name))
 }
 
-fn serialize_backend_shell_options<S>(
-    map: &HashMap<BackendKind, ShellOptions>,
-    serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    S: serde::Serializer,
-{
-    let raw: HashMap<&str, &ShellOptions> = map
-        .iter()
-        .map(|(kind, options)| (kind.as_str(), options))
-        .collect();
-    raw.serialize(serializer)
-}
-
 impl AppSettings {
-    pub fn load() -> Self {
-        let Ok(paths) = AppPaths::new() else {
-            return Self::default();
-        };
-        Self::load_from_path(&paths.settings_file())
-    }
-
-    pub fn save(&self) -> Result<(), std::io::Error> {
-        let paths = AppPaths::new().map_err(std::io::Error::other)?;
-        paths.ensure_dirs()?;
-
-        self.save_to_path(&paths.settings_file())
-    }
-
-    pub fn shell_options_for(&self, backend: BackendKind) -> ShellOptions {
-        self.backend_shell_options
-            .get(&backend)
-            .copied()
-            .unwrap_or_default()
-    }
-
-    pub fn shell_options_for_mut(&mut self, backend: BackendKind) -> &mut ShellOptions {
-        self.backend_shell_options.entry(backend).or_default()
-    }
-
-    fn load_from_path(settings_path: &Path) -> Self {
-        let mut settings: Self = if settings_path.exists() {
-            match std::fs::read_to_string(settings_path) {
-                Ok(content) => match serde_json::from_str(&content) {
-                    Ok(settings) => settings,
-                    Err(error) => {
-                        warn_settings_io(&format!(
-                            "Failed to parse settings file at {}: {error}",
-                            settings_path.display()
-                        ));
-                        quarantine_invalid_file(settings_path);
-                        Self::default()
-                    }
-                },
-                Err(error) => {
-                    warn_settings_io(&format!(
-                        "Failed to read settings file at {}: {error}",
-                        settings_path.display()
-                    ));
-                    Self::default()
-                }
+    /// Loads the settings; a missing or unreadable file gives the defaults, and one that does
+    /// not parse is moved aside first.
+    pub fn load(path: &Path) -> Self {
+        let mut settings = match std::fs::read_to_string(path) {
+            Ok(content) => serde_json::from_str(&content).unwrap_or_else(|error| {
+                warn_settings_io(&format!(
+                    "Failed to parse settings file at {}: {error}",
+                    path.display()
+                ));
+                quarantine_invalid_file(path);
+                Self::default()
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(error) => {
+                warn_settings_io(&format!(
+                    "Failed to read settings file at {}: {error}",
+                    path.display()
+                ));
+                Self::default()
             }
-        } else {
-            Self::default()
         };
 
         if let Some(legacy) = settings.shell_options.take()
@@ -153,56 +92,31 @@ impl AppSettings {
         settings
     }
 
-    fn save_to_path(&self, settings_path: &Path) -> Result<(), std::io::Error> {
-        let content = serde_json::to_vec_pretty(self)?;
-        let parent = settings_path.parent().ok_or_else(|| {
-            std::io::Error::other("settings path does not have a parent directory")
-        })?;
-        let temp_path = temp_settings_path(settings_path);
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        write_atomic(path, &serde_json::to_vec_pretty(self)?)
+    }
 
-        {
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&temp_path)?;
-            file.write_all(&content)?;
-            file.sync_all()?;
-        }
+    /// Whether `flag` of `backend`'s shell init line is on: the user's choice, or its default.
+    pub fn shell_flag(&self, backend: BackendKind, flag: &ShellFlag) -> bool {
+        self.backend_shell_options
+            .get(&backend)
+            .and_then(|flags| flags.get(flag.key))
+            .copied()
+            .unwrap_or(flag.default)
+    }
 
-        if let Err(error) = std::fs::rename(&temp_path, settings_path) {
-            let _ = std::fs::remove_file(&temp_path);
-            return Err(error);
-        }
-
-        if let Ok(dir_handle) = std::fs::File::open(parent) {
-            let _ = dir_handle.sync_all();
-        }
-
-        Ok(())
+    pub fn set_shell_flag(&mut self, backend: BackendKind, key: &str, enabled: bool) {
+        self.backend_shell_options
+            .entry(backend)
+            .or_default()
+            .insert(key.to_string(), enabled);
     }
 }
 
+/// Settings load before logging is set up, so problems also go to stderr.
 fn warn_settings_io(message: &str) {
     eprintln!("Versi settings warning: {message}");
     log::warn!("{message}");
-}
-
-fn temp_settings_path(settings_path: &Path) -> PathBuf {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let file_name = settings_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("settings.json");
-    settings_path.with_file_name(format!(
-        "{file_name}.tmp-{}-{timestamp}",
-        std::process::id()
-    ))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,8 +188,18 @@ mod tests {
 
     use serde_json::json;
     use tempfile::tempdir;
+    use versi_backend::ShellFlag;
 
     use super::{AppSettings, BackendKind, ThemeSetting, TrayBehavior};
+
+    fn flag(key: &'static str, default: bool) -> ShellFlag {
+        ShellFlag {
+            key,
+            flag: "",
+            label: "",
+            default,
+        }
+    }
 
     #[test]
     fn files_from_older_releases_still_load() {
@@ -287,7 +211,7 @@ mod tests {
             "install_timeout_secs": 600,
             "retry_delays_secs": [0, 2, 5, 15],
             "backend_shell_options": {
-                "fnm": { "use_on_cd": true, "resolve_engines": true, "corepack_enabled": false },
+                "fnm": { "use_on_cd": false, "resolve_engines": true, "corepack_enabled": false },
                 "asdf": { "use_on_cd": true, "resolve_engines": false, "corepack_enabled": false }
             }
         });
@@ -299,11 +223,12 @@ mod tests {
         assert_eq!(settings.tray_behavior, TrayBehavior::AlwaysRunning);
         assert!(settings.preferred_backend.is_none());
         assert_eq!(settings.backend_shell_options.len(), 1);
-        assert!(settings.shell_options_for(BackendKind::Fnm).resolve_engines);
+        assert!(settings.shell_flag(BackendKind::Fnm, &flag("resolve_engines", false)));
+        assert!(!settings.shell_flag(BackendKind::Fnm, &flag("use_on_cd", true)));
     }
 
     #[test]
-    fn legacy_shell_options_migrate_to_fnm() {
+    fn legacy_shell_options_migrate_to_fnm_and_missing_flags_keep_their_default() {
         let temp_dir = tempdir().expect("create temp dir");
         let settings_path = temp_dir.path().join("settings.json");
         fs::write(
@@ -312,20 +237,21 @@ mod tests {
         )
         .expect("write legacy settings");
 
-        let loaded = AppSettings::load_from_path(&settings_path);
+        let loaded = AppSettings::load(&settings_path);
 
-        let options = loaded.shell_options_for(BackendKind::Fnm);
-        assert!(!options.use_on_cd);
-        assert!(options.corepack_enabled);
+        assert!(!loaded.shell_flag(BackendKind::Fnm, &flag("use_on_cd", true)));
+        assert!(loaded.shell_flag(BackendKind::Fnm, &flag("corepack_enabled", false)));
+        assert!(loaded.shell_flag(BackendKind::Fnm, &flag("resolve_engines", true)));
+        assert!(loaded.shell_flag(BackendKind::Nvm, &flag("use_on_cd", true)));
     }
 
     #[test]
-    fn load_from_path_quarantines_invalid_json() {
+    fn load_quarantines_invalid_json() {
         let temp_dir = tempdir().expect("create temp dir");
         let settings_path = temp_dir.path().join("settings.json");
         fs::write(&settings_path, "{ invalid json ").expect("write invalid settings");
 
-        let loaded = AppSettings::load_from_path(&settings_path);
+        let loaded = AppSettings::load(&settings_path);
 
         assert_eq!(loaded.theme, ThemeSetting::System);
         assert!(!settings_path.exists());
@@ -340,31 +266,30 @@ mod tests {
     }
 
     #[test]
-    fn save_to_path_replaces_the_file_and_leaves_no_temp_files() {
+    fn save_replaces_the_file_keeps_what_load_reads_and_leaves_no_temp_files() {
         let temp_dir = tempdir().expect("create temp dir");
         let settings_path = temp_dir.path().join("settings.json");
 
         for theme in [ThemeSetting::Dark, ThemeSetting::Light] {
-            AppSettings {
+            let mut settings = AppSettings {
                 theme,
+                preferred_backend: Some(BackendKind::Pnpm),
                 ..AppSettings::default()
-            }
-            .save_to_path(&settings_path)
-            .expect("save settings");
+            };
+            settings.set_shell_flag(BackendKind::Fnm, "use_on_cd", false);
+            settings.save(&settings_path).expect("save settings");
         }
 
-        let loaded = AppSettings::load_from_path(&settings_path);
+        let loaded = AppSettings::load(&settings_path);
         assert_eq!(loaded.theme, ThemeSetting::Light);
+        assert_eq!(loaded.preferred_backend, Some(BackendKind::Pnpm));
+        assert!(!loaded.shell_flag(BackendKind::Fnm, &flag("use_on_cd", true)));
 
-        let has_temp_files = fs::read_dir(temp_dir.path())
+        let file_names: Vec<_> = fs::read_dir(temp_dir.path())
             .expect("read temp directory")
             .filter_map(Result::ok)
-            .any(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .contains("settings.json.tmp-")
-            });
-        assert!(!has_temp_files);
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(file_names, ["settings.json"]);
     }
 }

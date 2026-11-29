@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use versi_backend::{
-    BackendDetection, BackendError, BackendProvider, BackendUpdate, VersionManager,
-};
+use versi_backend::{BackendError, BackendProvider, DetectedBackend, VersionManager, cli_version};
 
 use crate::backend::PnpmBackend;
-use crate::detection::{detect_pnpm, pnpm_home};
+use crate::detection::pnpm_home;
+
+/// The first pnpm release with `pnpm runtime`.
+const MIN_MAJOR: u32 = 11;
 
 pub struct PnpmProvider;
 
@@ -22,50 +23,40 @@ impl BackendProvider for PnpmProvider {
         "pnpm"
     }
 
-    fn shell_config_marker(&self) -> &'static str {
-        "PNPM_HOME"
+    fn release_repo(&self) -> &'static str {
+        "pnpm/pnpm"
     }
 
-    async fn detect(&self) -> BackendDetection {
-        detect_pnpm().await
-    }
+    /// A pnpm too old for `pnpm runtime` counts as not installed.
+    async fn detect(&self) -> Option<DetectedBackend> {
+        let backend = PnpmBackend::detect()?;
+        let version = cli_version(&backend.path).await;
+        let major = version
+            .as_deref()
+            .and_then(|version| version.split('.').next()?.parse::<u32>().ok());
+        if major.is_some_and(|major| major < MIN_MAJOR) {
+            log::info!(
+                "Ignoring pnpm {version:?} at {}: `pnpm runtime` needs pnpm {MIN_MAJOR} or later",
+                backend.path.display()
+            );
+            return None;
+        }
 
-    async fn install_backend(&self) -> Result<(), BackendError> {
-        versi_backend::run_github_install_script(
-            "pnpm",
-            "get.pnpm.io",
-            "install.sh",
-            "pnpm-install",
-        )
-        .await
-    }
-
-    async fn check_for_update(
-        &self,
-        client: &reqwest::Client,
-        current_version: &str,
-        _detection: &BackendDetection,
-    ) -> Result<Option<BackendUpdate>, BackendError> {
-        versi_core::check_github_backend_update(client, "pnpm/pnpm", current_version)
-            .await
-            .map_err(|error| BackendError::NetworkError {
-                operation: "pnpm update check",
-                details: error.to_string(),
-            })
-    }
-
-    /// An empty detection assumes pnpm on `PATH` and its default home.
-    fn create_manager(&self, detection: &BackendDetection) -> Arc<dyn VersionManager> {
-        Arc::new(PnpmBackend {
-            path: detection
-                .path
-                .clone()
-                .unwrap_or_else(|| PathBuf::from("pnpm")),
-            home: detection
-                .data_dir
-                .clone()
-                .or_else(pnpm_home)
-                .unwrap_or_default(),
+        Some(DetectedBackend {
+            version,
+            manager: Arc::new(backend),
         })
+    }
+
+    fn default_manager(&self) -> Arc<dyn VersionManager> {
+        Arc::new(PnpmBackend {
+            path: PathBuf::from("pnpm"),
+            home: pnpm_home().unwrap_or_default(),
+        })
+    }
+
+    /// The installer is published from its own repository, not the one with pnpm's releases.
+    async fn install_backend(&self, client: &reqwest::Client) -> Result<(), BackendError> {
+        versi_backend::run_github_install_script(client, "pnpm/get.pnpm.io", "install.sh").await
     }
 }

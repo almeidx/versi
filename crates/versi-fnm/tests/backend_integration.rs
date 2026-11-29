@@ -1,6 +1,6 @@
 use tempfile::tempdir;
-use versi_backend::{BackendProvider, NodeVersion, VersionManager};
-use versi_fnm::{FnmBackend, FnmProvider};
+use versi_backend::{NodeVersion, VersionManager};
+use versi_fnm::FnmBackend;
 
 #[tokio::test]
 #[ignore = "requires a real fnm installation and network access"]
@@ -10,11 +10,7 @@ async fn fnm_install_set_default_and_uninstall_roundtrip() {
         return;
     }
 
-    let fnm_path = FnmProvider
-        .detect()
-        .await
-        .path
-        .expect("fnm integration test requires fnm to be installed");
+    let detected = FnmBackend::detect().expect("fnm integration test requires fnm to be installed");
 
     let version = std::env::var("VERSI_IT_NODE_VERSION").unwrap_or_else(|_| "v20.11.1".to_string());
     let expected: NodeVersion = version
@@ -22,7 +18,10 @@ async fn fnm_install_set_default_and_uninstall_roundtrip() {
         .expect("VERSI_IT_NODE_VERSION should be a valid Node version");
 
     let temp_dir = tempdir().expect("create isolated fnm dir");
-    let backend = FnmBackend::new(fnm_path, Some(temp_dir.path().to_path_buf()));
+    let backend = FnmBackend {
+        path: detected.path,
+        data_dir: Some(temp_dir.path().to_path_buf()),
+    };
 
     let (progress_tx, _progress_rx) = tokio::sync::mpsc::channel(8);
     backend

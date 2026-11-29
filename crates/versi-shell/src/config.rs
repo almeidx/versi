@@ -1,7 +1,6 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use versi_backend::ShellInitOptions;
 
 pub struct ShellConfig {
     config_path: PathBuf,
@@ -30,58 +29,62 @@ impl ShellConfig {
         self.content.contains(marker)
     }
 
-    /// Read the init flags present on the lines containing `marker`.
-    pub(crate) fn detect_options(&self, marker: &str) -> ShellInitOptions {
-        let has_flag = |flag| {
-            self.content
-                .lines()
-                .any(|line| line.contains(marker) && find_flag(line, flag).is_some())
-        };
-
-        ShellInitOptions {
-            use_on_cd: has_flag("--use-on-cd"),
-            resolve_engines: has_flag("--resolve-engines"),
-            corepack_enabled: has_flag("--corepack-enabled"),
-        }
+    /// Which of `flags` are present on the lines containing `marker`.
+    pub(crate) fn enabled_flags(&self, marker: &str, flags: &[&str]) -> Vec<String> {
+        flags
+            .iter()
+            .filter(|flag| {
+                self.content
+                    .lines()
+                    .any(|line| line.contains(marker) && find_flag(line, flag).is_some())
+            })
+            .map(ToString::to_string)
+            .collect()
     }
 
-    /// Make the config initialize the backend with `options`.
+    /// Make the config initialize the backend with each of `flags` on or off.
     ///
-    /// A config that already contains `marker` gets its flags updated;
-    /// otherwise `init_command` is appended under a `# label` comment.
-    /// Returns `Ok(false)` and leaves the file alone when there is neither an
-    /// init line nor an `init_command` for this shell.
+    /// A config that does not contain `marker` yet gets `init_command`
+    /// appended under a `# label` comment. Returns `Ok(false)` and leaves the
+    /// file alone when there is neither an init line nor an `init_command`
+    /// for this shell.
     ///
     /// # Errors
     /// Returns an error if the config file cannot be written.
     pub fn configure(
         &mut self,
         marker: &str,
-        options: &ShellInitOptions,
+        flags: &[(&str, bool)],
         label: &str,
         init_command: Option<&str>,
     ) -> io::Result<bool> {
-        if self.has_init(marker) {
-            self.update_flags(marker, options)?;
-        } else if let Some(init_command) = init_command {
-            self.write(format!("{}\n# {label}\n{init_command}\n", self.content))?;
-        } else {
-            return Ok(false);
-        }
+        let content = match init_command {
+            _ if self.has_init(marker) => with_flags(&self.content, marker, flags),
+            Some(init_command) => with_flags(
+                &format!("{}\n# {label}\n{init_command}\n", self.content),
+                marker,
+                flags,
+            ),
+            None => return Ok(false),
+        };
+        self.write_if_changed(content)?;
         Ok(true)
     }
 
-    /// Make the flags on the lines containing `marker` match `options`,
+    /// Make the flags on the lines containing `marker` match `flags`,
     /// writing the file only if a line changed.
     ///
     /// # Errors
     /// Returns an error if the config file cannot be written.
-    pub fn update_flags(&mut self, marker: &str, options: &ShellInitOptions) -> io::Result<()> {
-        let modified = with_flags(&self.content, marker, options);
-        if modified == self.content {
+    pub fn update_flags(&mut self, marker: &str, flags: &[(&str, bool)]) -> io::Result<()> {
+        self.write_if_changed(with_flags(&self.content, marker, flags))
+    }
+
+    fn write_if_changed(&mut self, content: String) -> io::Result<()> {
+        if content == self.content {
             Ok(())
         } else {
-            self.write(modified)
+            self.write(content)
         }
     }
 
@@ -111,19 +114,16 @@ impl ShellConfig {
     }
 }
 
-/// `content` with the flags on every line containing `marker` set to match
-/// `options`. Other lines and all line endings are kept as they are.
-fn with_flags(content: &str, marker: &str, options: &ShellInitOptions) -> String {
+/// `content` with each of `flags` present or absent, as its `bool` says, on
+/// every line containing `marker`. Other lines and all line endings are kept
+/// as they are.
+fn with_flags(content: &str, marker: &str, flags: &[(&str, bool)]) -> String {
     let mut result = String::with_capacity(content.len());
     for line_with_ending in content.split_inclusive('\n') {
         let line = line_with_ending.trim_end_matches(['\r', '\n']);
         if line.contains(marker) {
             let mut line = line.to_string();
-            for (flag, enabled) in [
-                ("--use-on-cd", options.use_on_cd),
-                ("--resolve-engines", options.resolve_engines),
-                ("--corepack-enabled", options.corepack_enabled),
-            ] {
+            for &(flag, enabled) in flags {
                 set_flag(&mut line, marker, flag, enabled);
             }
             result.push_str(&line);
@@ -180,16 +180,16 @@ fn find_flag(line: &str, flag: &str) -> Option<usize> {
 mod tests {
     use super::*;
 
-    fn options(use_on_cd: bool, resolve_engines: bool) -> ShellInitOptions {
-        ShellInitOptions {
-            use_on_cd,
-            resolve_engines,
-            corepack_enabled: false,
-        }
+    fn options(use_on_cd: bool, resolve_engines: bool) -> [(&'static str, bool); 3] {
+        [
+            ("--use-on-cd", use_on_cd),
+            ("--resolve-engines", resolve_engines),
+            ("--corepack-enabled", false),
+        ]
     }
 
     #[test]
-    fn detect_options_reads_only_lines_with_marker() {
+    fn enabled_flags_reads_only_lines_with_marker() {
         let config = ShellConfig {
             config_path: PathBuf::from("/test/.bashrc"),
             content: "eval \"$(fnm env --use-on-cd --shell bash)\"\n\
@@ -197,11 +197,13 @@ mod tests {
                 .to_string(),
         };
 
-        let options = config.detect_options("fnm env");
-
-        assert!(options.use_on_cd);
-        assert!(!options.resolve_engines);
-        assert!(!options.corepack_enabled);
+        assert_eq!(
+            config.enabled_flags(
+                "fnm env",
+                &["--use-on-cd", "--resolve-engines", "--corepack-enabled"]
+            ),
+            ["--use-on-cd"]
+        );
     }
 
     #[test]

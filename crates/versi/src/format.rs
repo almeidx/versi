@@ -1,3 +1,16 @@
+/// "1 version", "3 versions".
+pub(crate) fn count(count: usize, singular: &str, plural: &str) -> String {
+    format!("{count} {}", if count == 1 { singular } else { plural })
+}
+
+/// How much of `total` is done, as a whole percentage; 0 while the total is unknown.
+pub(crate) fn percent(done: u64, total: u64) -> u64 {
+    done.saturating_mul(100)
+        .checked_div(total)
+        .unwrap_or(0)
+        .min(100)
+}
+
 /// Format a byte count with a binary unit, rounded to one decimal place.
 pub(crate) fn format_bytes(bytes: u64) -> String {
     const UNITS: [(u64, &str); 3] = [(1 << 30, "GB"), (1 << 20, "MB"), (1 << 10, "KB")];

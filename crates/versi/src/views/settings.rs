@@ -2,12 +2,12 @@
 
 use iced::widget::{column, pick_list, row, text};
 use iced::{Alignment, Element, Length};
+use versi_core::AppPaths;
 
 use crate::format::format_bytes;
-use crate::icon;
 use crate::message::Message;
 use crate::settings::{AppSettings, AppUpdateBehavior, ThemeSetting, TrayBehavior};
-use crate::state::{MainState, ShellSetupStatus, ShellVerificationStatus};
+use crate::state::MainState;
 use crate::theme;
 
 use super::widgets::{self, heading, horizontal_line, muted, push};
@@ -15,7 +15,11 @@ use super::widgets::{self, heading, horizontal_line, muted, push};
 const LABEL_WIDTH: f32 = 150.0;
 const CONTROL_WIDTH: f32 = 240.0;
 
-pub fn view<'a>(state: &'a MainState, settings: &'a AppSettings) -> Element<'a, Message> {
+pub fn view<'a>(
+    state: &'a MainState,
+    settings: &'a AppSettings,
+    paths: &AppPaths,
+) -> Element<'a, Message> {
     widgets::page(
         "Settings",
         column![
@@ -25,7 +29,7 @@ pub fn view<'a>(state: &'a MainState, settings: &'a AppSettings) -> Element<'a, 
             horizontal_line(),
             shell(state, settings),
             horizontal_line(),
-            advanced(state, settings),
+            advanced(state, settings, paths),
         ]
         .spacing(16)
         .max_width(640),
@@ -77,14 +81,14 @@ fn general<'a>(state: &'a MainState, settings: &'a AppSettings) -> Element<'a, M
             "Version manager",
             dropdown(
                 &state.detected_backends,
-                state.backend_name,
+                state.backend_kind,
                 Message::PreferredBackendChanged,
             ),
         ));
     } else {
         fields.push(field(
             "Version manager",
-            text(state.backend_name.to_string()),
+            text(state.backend_kind.to_string()),
         ));
     }
 
@@ -128,7 +132,7 @@ fn tray(settings: &AppSettings) -> Element<'_, Message> {
                 column![
                     widgets::check(
                         "Launch at login",
-                        settings.launch_at_login && keeps_running,
+                        settings.launch_at_login,
                         keeps_running.then_some(Message::LaunchAtLoginToggled),
                     ),
                     muted("Available when the tray icon keeps Versi running."),
@@ -140,94 +144,45 @@ fn tray(settings: &AppSettings) -> Element<'_, Message> {
 }
 
 fn shell<'a>(state: &'a MainState, settings: &'a AppSettings) -> Element<'a, Message> {
-    let capabilities = state.backend.capabilities();
-    let options = settings.shell_options_for(state.backend_name);
-
-    let toggles = [
-        (
-            capabilities.supports_auto_switch,
-            "Switch version automatically on cd",
-            options.use_on_cd,
-            Message::ShellOptionUseOnCdToggled as fn(bool) -> Message,
-        ),
-        (
-            capabilities.supports_resolve_engines,
-            "Resolve version from package.json engines",
-            options.resolve_engines,
-            Message::ShellOptionResolveEnginesToggled,
-        ),
-        (
-            capabilities.supports_corepack,
-            "Enable corepack",
-            options.corepack_enabled,
-            Message::ShellOptionCorepackEnabledToggled,
-        ),
-    ];
-    let mut fields: Vec<Element<Message>> = toggles
-        .into_iter()
-        .filter(|(supported, ..)| *supported)
+    let mut fields: Vec<Element<Message>> = state
+        .backend
+        .shell_flags()
+        .iter()
         .enumerate()
-        .map(|(index, (_, label, checked, on_toggle))| {
+        .map(|(index, flag)| {
+            let key = flag.key;
             field(
                 if index == 0 { "New shells" } else { "" },
-                widgets::check(label, checked, Some(on_toggle)),
+                widgets::check(
+                    flag.label,
+                    settings.shell_flag(state.backend_kind, flag),
+                    Some(move |enabled| Message::ShellFlagToggled(key, enabled)),
+                ),
             )
         })
         .collect();
 
-    let shells = &state.settings_state;
-    if shells.checking_shells {
+    let shells = &state.shells;
+    if shells.checking {
         fields.push(field("Shells", muted("Checking shell configuration…")));
-    } else if shells.shell_statuses.is_empty() {
+    } else if shells.shells.is_empty() {
         fields.push(field("Shells", muted("No shells detected")));
     } else {
-        for status in &shells.shell_statuses {
-            fields.push(field(&status.shell_name, shell_status(status)));
+        for shell in &shells.shells {
+            fields.push(field(shell.shell_type.name(), super::shell::status(shell)));
         }
     }
 
     section("Shell integration", fields)
 }
 
-fn shell_status(shell: &ShellSetupStatus) -> Element<'_, Message> {
-    if shell.configuring {
-        return muted("Configuring…").into();
-    }
-    match shell.status {
-        ShellVerificationStatus::Configured => row![
-            icon::check(12.0).style(theme::icon_success),
-            text("Configured").style(theme::success_text),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center)
-        .into(),
-        ShellVerificationStatus::FunctionalButNotInConfig => text("Working (set up outside Versi)")
-            .style(theme::success_text)
-            .into(),
-        ShellVerificationStatus::NoConfigFile => muted("No config file").into(),
-        ShellVerificationStatus::Unsupported => {
-            muted("Not available with this version manager").into()
-        }
-        ShellVerificationStatus::NotConfigured | ShellVerificationStatus::Error => {
-            let label = if matches!(shell.status, ShellVerificationStatus::Error) {
-                "Could not check"
-            } else {
-                "Not configured"
-            };
-            row![
-                text(label).style(theme::warning_text),
-                push("Configure", Some(Message::ConfigureShell(shell.shell_type))),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .into()
-        }
-    }
-}
-
-fn advanced<'a>(state: &'a MainState, settings: &'a AppSettings) -> Element<'a, Message> {
-    let log = &state.settings_state;
-    let log_size = match log.log_file_size {
+fn advanced<'a>(
+    state: &'a MainState,
+    settings: &'a AppSettings,
+    paths: &AppPaths,
+) -> Element<'a, Message> {
+    let log_file_path = paths.log_file().to_string_lossy().into_owned();
+    let log_size = match state.log_file_size {
         Some(0) => "empty".to_string(),
         Some(size) => format_bytes(size),
         None => "not created yet".to_string(),
@@ -255,8 +210,8 @@ fn advanced<'a>(state: &'a MainState, settings: &'a AppSettings) -> Element<'a, 
                     .spacing(8)
                     .align_y(Alignment::Center),
                     widgets::link(
-                        log.log_file_path.as_str(),
-                        Message::CopyToClipboard(log.log_file_path.clone()),
+                        log_file_path.clone(),
+                        Message::CopyToClipboard(log_file_path),
                     ),
                 ]
                 .spacing(4)

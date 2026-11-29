@@ -1,5 +1,16 @@
 use std::io;
 use std::path::Path;
+use std::time::Duration;
+
+pub(crate) fn init() {}
+
+pub(crate) fn window_settings() -> iced::window::settings::PlatformSpecific {
+    iced::window::settings::PlatformSpecific::default()
+}
+
+pub(crate) const TRAY_TICK: Duration = Duration::from_secs(1);
+
+pub(crate) fn pump_tray_events() {}
 
 pub(crate) fn set_update_badge(visible: bool) {
     use objc2::MainThreadMarker;

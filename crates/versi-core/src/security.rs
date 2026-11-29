@@ -2,9 +2,8 @@ use std::collections::HashMap;
 
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
-use crate::http::error_body_snippet;
+use crate::http::{FetchError, get_json};
 
 const SECURITY_INDEX_URL: &str =
     "https://raw.githubusercontent.com/nodejs/security-wg/main/vuln/core/index.json";
@@ -23,48 +22,18 @@ pub struct SecurityAdvisory {
     pub reference: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
-    pub overview: String,
     #[serde(default, rename = "affectedEnvironments")]
     pub affected_environments: Vec<String>,
 }
 
-#[derive(Debug, Error)]
-pub enum SecurityAdvisoryError {
-    #[error("failed to fetch security advisory index: {0}")]
-    Request(#[source] reqwest::Error),
-    #[error("failed to fetch security advisory index: HTTP {status}{body_snippet}")]
-    HttpStatus {
-        status: reqwest::StatusCode,
-        body_snippet: String,
-    },
-    #[error("failed to parse security advisory index: {0}")]
-    Parse(#[source] reqwest::Error),
-}
-
-/// Fetch Node.js core security advisories.
+/// Fetch Node.js core security advisories, keyed by advisory id.
 ///
 /// # Errors
 /// Returns an error when the advisory index cannot be downloaded or parsed.
 pub async fn fetch_security_advisories(
     client: &reqwest::Client,
-) -> Result<HashMap<String, SecurityAdvisory>, SecurityAdvisoryError> {
-    let response = client
-        .get(SECURITY_INDEX_URL)
-        .header("User-Agent", crate::http::USER_AGENT)
-        .send()
-        .await
-        .map_err(SecurityAdvisoryError::Request)?;
-
-    let status = response.status();
-    if !status.is_success() {
-        return Err(SecurityAdvisoryError::HttpStatus {
-            status,
-            body_snippet: error_body_snippet(response).await,
-        });
-    }
-
-    response.json().await.map_err(SecurityAdvisoryError::Parse)
+) -> Result<HashMap<String, SecurityAdvisory>, FetchError> {
+    get_json(client, SECURITY_INDEX_URL).await
 }
 
 fn parse_requirement_expression(requirement: &str) -> Vec<VersionReq> {
@@ -94,6 +63,13 @@ impl CachedPreparedAdvisory {
             affected_environments: advisory.affected_environments.clone(),
         }
     }
+
+    /// The platform this build runs on, by the name advisories use for it.
+    pub const NATIVE_PLATFORM: &'static str = if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
 
     #[must_use]
     pub fn affects_version_on_platform(&self, version: &str, platform: &str) -> bool {
@@ -132,7 +108,6 @@ mod tests {
             severity: "high".to_string(),
             reference: "https://nodejs.org/en/blog/vulnerability/example".to_string(),
             description: "example".to_string(),
-            overview: "example overview".to_string(),
             affected_environments: affected_environments
                 .iter()
                 .map(std::string::ToString::to_string)

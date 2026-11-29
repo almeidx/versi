@@ -4,6 +4,7 @@ mod about;
 mod dialogs;
 pub mod onboarding;
 mod settings;
+mod shell;
 pub mod versions;
 mod widgets;
 
@@ -12,7 +13,10 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length, Theme};
 use versi_backend::{InstallProgress, NodeVersion};
+use versi_core::AppPaths;
+use versi_core::auto_update::UpdateProgress;
 
+use crate::format::{count, percent};
 use crate::icon;
 use crate::message::Message;
 use crate::settings::AppSettings;
@@ -25,10 +29,14 @@ pub fn loading<'a>() -> Element<'a, Message> {
     iced::widget::center(text("Loading…").style(theme::muted)).into()
 }
 
-pub fn main<'a>(state: &'a MainState, settings: &'a AppSettings) -> Element<'a, Message> {
+pub fn main<'a>(
+    state: &'a MainState,
+    settings: &'a AppSettings,
+    paths: &AppPaths,
+) -> Element<'a, Message> {
     let page = match state.page {
         Page::Versions => versions::view(state),
-        Page::Settings => settings::view(state, settings),
+        Page::Settings => settings::view(state, settings, paths),
         Page::About => about::view(state),
     };
 
@@ -60,9 +68,9 @@ fn sidebar(state: &MainState) -> Element<'_, Message> {
     .spacing(2)
     .padding(8);
 
-    let engine = match &state.backend_detection.version {
-        Some(version) => format!("{} {version}", state.backend_name),
-        None => state.backend_name.to_string(),
+    let engine = match &state.backend_version {
+        Some(version) => format!("{} {version}", state.backend_kind),
+        None => state.backend_kind.to_string(),
     };
     let default = state
         .env
@@ -74,7 +82,7 @@ fn sidebar(state: &MainState) -> Element<'_, Message> {
 
     if let Some(update) = &state.backend_update {
         facts = facts.push(widgets::link(
-            format!("{} {} available", state.backend_name, update.latest_version),
+            format!("{} {} available", state.backend_kind, update.latest_version),
             Message::OpenBackendUpdate,
         ));
     }
@@ -125,7 +133,7 @@ fn app_update<'a>(
     let version = &update.latest_version;
     match progress {
         AppUpdateState::Idle => {
-            let action = if update.download_url.is_some() {
+            let action = if update.download.is_some() {
                 Message::StartAppUpdate
             } else {
                 Message::OpenAppUpdate
@@ -141,18 +149,14 @@ fn app_update<'a>(
             .spacing(2)
             .into()
         }
-        AppUpdateState::Downloading { downloaded, total } => {
-            let percent = downloaded
-                .saturating_mul(100)
-                .checked_div(*total)
-                .unwrap_or(0);
+        AppUpdateState::InProgress(UpdateProgress::Downloading { downloaded, total }) => {
             muted(format!(
                 "Downloading Versi {version}… {}%",
-                percent.min(100)
+                percent(*downloaded, *total)
             ))
             .into()
         }
-        AppUpdateState::Extracting | AppUpdateState::Applying => {
+        AppUpdateState::InProgress(UpdateProgress::Extracting | UpdateProgress::Applying) => {
             muted(format!("Installing Versi {version}…")).into()
         }
         AppUpdateState::RestartRequired => column![
@@ -178,14 +182,14 @@ fn app_update<'a>(
 
 /// Failed operations, newest last; each stays until dismissed or expired.
 fn error_notices(state: &MainState) -> Element<'_, Message> {
-    column(state.toasts.iter().map(|toast| {
+    column(state.notices.iter().map(|notice| {
         container(
             row![
-                text(&toast.message)
+                text(&notice.message)
                     .size(theme::TEXT_SMALL)
                     .width(Length::Fill),
                 button(icon::close(12.0))
-                    .on_press(Message::ToastDismiss(toast.id))
+                    .on_press(Message::DismissNotice(notice.id))
                     .padding(4)
                     .style(theme::flat_button),
             ]
@@ -201,20 +205,18 @@ fn error_notices(state: &MainState) -> Element<'_, Message> {
 }
 
 fn status_bar(state: &MainState) -> Element<'_, Message> {
-    let installed = &state.env.installed_versions;
     let summary = format!(
-        "{} {} installed",
-        installed.len(),
-        if installed.len() == 1 {
-            "version"
-        } else {
-            "versions"
-        }
+        "{} installed",
+        count(state.env.installed_versions.len(), "version", "versions")
     );
 
     let mut bar = row![muted(summary)].spacing(12).align_y(Alignment::Center);
 
-    let vulnerable = state.security_findings.len();
+    let vulnerable = state
+        .security_findings
+        .values()
+        .filter(|finding| !finding.advisory_ids.is_empty())
+        .count();
     if vulnerable > 0 {
         bar = bar.push(
             row![
@@ -246,9 +248,8 @@ fn activity<'a>(
 ) -> iced::widget::Row<'a, Message> {
     let queue = &state.operation_queue;
     let current = queue
-        .active_installs
-        .first()
-        .or(queue.exclusive_op.as_ref())
+        .running()
+        .next()
         .map(|operation| operation_text(operation, &state.install_progress));
 
     if let Some(batch) = &state.batch {
@@ -274,11 +275,11 @@ fn activity<'a>(
         );
     } else if let Some(current) = current {
         bar = bar.push(muted(current));
-        let waiting = queue.pending.len() + queue.active_installs.len().saturating_sub(1);
+        let waiting = queue.len() - 1;
         if waiting > 0 {
             bar = bar.push(muted(format!("+{waiting} more")));
         }
-    } else if state.env.loading {
+    } else if state.env.load.is_loading() {
         bar = bar.push(muted("Refreshing…"));
     }
     bar
@@ -306,10 +307,7 @@ pub(super) fn install_progress_text(progress: Option<&InstallProgress>) -> Strin
         Some(InstallProgress::Downloading {
             downloaded_bytes,
             total_bytes,
-        }) if *total_bytes > 0 => format!(
-            "{}%",
-            (downloaded_bytes.saturating_mul(100) / total_bytes).min(100)
-        ),
+        }) if *total_bytes > 0 => format!("{}%", percent(*downloaded_bytes, *total_bytes)),
         Some(InstallProgress::Extracting) => "extracting…".to_string(),
         Some(InstallProgress::Configuring) => "configuring…".to_string(),
         _ => "starting…".to_string(),
@@ -395,18 +393,14 @@ fn menu_items<'a>(state: &MainState, target: MenuTarget) -> Vec<Element<'a, Mess
             ));
         }
         MenuTarget::Major(major) => {
-            let installed = &state.env.installed_versions;
-            let update = plan::updates(installed, &state.available_versions.latest_by_major)
-                .into_iter()
-                .find(|update| update.to.major == major);
-            if let Some(update) = update {
+            if let Some(update) = state.update_for(major) {
                 items.push(item(
                     format!("Update to {}", update.to),
                     Message::UpdateMajor(major),
                 ));
                 items.push(separator());
             }
-            if !plan::older_in_major(installed, major).is_empty() {
+            if !plan::older_in_major(&state.env.installed_versions, major).is_empty() {
                 items.push(danger_item(
                     "Remove Older Versions…".into(),
                     Message::RequestRemoveOlder(major),

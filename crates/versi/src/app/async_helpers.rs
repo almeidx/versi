@@ -19,33 +19,22 @@ pub(super) async fn run_with_timeout<T, E>(
     }
 }
 
-/// Run `operation` once per entry of `delays_secs`, waiting that long before
-/// the attempt, until one succeeds. Returns the last error otherwise.
-pub(super) async fn retry_with_delays<T, Fut>(
-    operation_name: &'static str,
-    delays_secs: &[u64],
+/// Run `operation`, and again after each of `delays` for as long as it fails. Returns the
+/// last error when every attempt failed.
+pub(super) async fn retry<T, Fut>(
+    delays: &[Duration],
     mut operation: impl FnMut() -> Fut,
 ) -> Result<T, AppError>
 where
     Fut: Future<Output = Result<T, AppError>>,
 {
-    let mut result = Err(AppError::operation_failed(
-        operation_name,
-        "no attempts configured",
-    ));
-
-    for (attempt, &delay_secs) in delays_secs.iter().enumerate() {
-        if delay_secs > 0 {
-            tokio::time::sleep(Duration::from_secs(delay_secs)).await;
-        }
-
+    let mut result = operation().await;
+    for delay in delays {
+        let Err(error) = &result else { break };
+        debug!("Retrying in {delay:?} after: {error}");
+        tokio::time::sleep(*delay).await;
         result = operation().await;
-        match &result {
-            Ok(_) => break,
-            Err(error) => debug!("{operation_name} attempt {} failed: {error}", attempt + 1),
-        }
     }
-
     result
 }
 
@@ -53,7 +42,7 @@ where
 mod tests {
     use std::time::Duration;
 
-    use super::{retry_with_delays, run_with_timeout};
+    use super::{retry, run_with_timeout};
     use crate::error::AppError;
 
     #[tokio::test]
@@ -79,10 +68,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retry_with_delays_stops_at_first_success_or_returns_last_error() {
-        async fn run(delays: &[u64]) -> (Result<u32, AppError>, u32) {
+    async fn retry_stops_at_first_success_or_returns_last_error() {
+        async fn run(retries: usize) -> (Result<u32, AppError>, u32) {
             let mut attempts = 0;
-            let result = retry_with_delays("load", delays, || {
+            let result = retry(&vec![Duration::ZERO; retries], || {
                 attempts += 1;
                 let attempt = attempts;
                 async move {
@@ -97,9 +86,9 @@ mod tests {
             (result, attempts)
         }
 
-        assert_eq!(run(&[0, 0, 0, 0]).await, (Ok(3), 3));
+        assert_eq!(run(3).await, (Ok(3), 3));
         assert_eq!(
-            run(&[0, 0]).await,
+            run(1).await,
             (Err(AppError::operation_failed("load", "#2".to_string())), 2)
         );
     }

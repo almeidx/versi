@@ -1,6 +1,6 @@
 use tempfile::tempdir;
-use versi_backend::{BackendProvider, NodeVersion, VersionManager};
-use versi_pnpm::{PnpmBackend, PnpmProvider};
+use versi_backend::{NodeVersion, VersionManager};
+use versi_pnpm::PnpmBackend;
 
 #[tokio::test]
 #[ignore = "requires a real pnpm installation and network access"]
@@ -10,11 +10,9 @@ async fn pnpm_install_and_uninstall_roundtrip() {
         return;
     }
 
-    let path = PnpmProvider
-        .detect()
-        .await
-        .path
-        .expect("pnpm integration test requires an installed pnpm");
+    let path = PnpmBackend::detect()
+        .expect("pnpm integration test requires an installed pnpm")
+        .path;
 
     // An isolated PNPM_HOME keeps the machine's global packages out of it.
     let temp_dir = tempdir().expect("create isolated pnpm home");
