@@ -3,6 +3,17 @@
 All notable changes to this project will be documented in this file.
 
 
+## [1.0.0] - 2026-11-29
+
+- deps: Update Rust crate zip to 9.9.0 (#211)
+- fix: look for the tray host without blocking the interface
+- refactor: untangle backends, requests, derived state and shell setup
+- feat: add pnpm as a version manager backend
+- fix: don't offer shell setup the version manager can't do
+- feat!: drop Windows support
+- feat!: redesign the interface and drop volta, asdf and WSL
+
+
 ## [0.13.0] - 2026-11-29
 
 - ci: use workflow token for release PRs
