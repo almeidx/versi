@@ -10,7 +10,14 @@ use super::Versi;
 
 impl Versi {
     pub(super) fn handle_onboarding_next(&mut self) -> Task<Message> {
+        let supported: Vec<ShellType> = [ShellType::Bash, ShellType::Zsh, ShellType::Fish]
+            .into_iter()
+            .filter(|shell_type| self.can_configure_shell(*shell_type))
+            .collect();
         if let AppState::Onboarding(state) = &mut self.state {
+            for shell in &mut state.detected_shells {
+                shell.supported = supported.contains(&shell.shell_type);
+            }
             state.confirming_unsafe_install = false;
             state.step = match state.step {
                 OnboardingStep::Welcome => {
@@ -213,6 +220,7 @@ mod tests {
             shell_type,
             shell_name: shell_type.name().to_string(),
             configured: false,
+            supported: true,
             config_path: None,
             configuring,
             error: None,

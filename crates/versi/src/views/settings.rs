@@ -205,6 +205,9 @@ fn shell_status(shell: &ShellSetupStatus) -> Element<'_, Message> {
             .style(theme::success_text)
             .into(),
         ShellVerificationStatus::NoConfigFile => muted("No config file").into(),
+        ShellVerificationStatus::Unsupported => {
+            muted("Not available with this version manager").into()
+        }
         ShellVerificationStatus::NotConfigured | ShellVerificationStatus::Error => {
             let label = if matches!(shell.status, ShellVerificationStatus::Error) {
                 "Could not check"

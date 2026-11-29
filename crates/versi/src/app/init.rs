@@ -64,6 +64,7 @@ impl Versi {
                 shell_type: shell.shell_type,
                 shell_name: shell.shell_type.name().to_string(),
                 configured: false,
+                supported: true,
                 config_path: shell.config_file,
                 configuring: false,
                 error: None,

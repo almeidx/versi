@@ -36,10 +36,23 @@ impl Versi {
         )
     }
 
+    /// Whether the active backend has an init line for `shell_type` at all.
+    pub(super) fn can_configure_shell(&self, shell_type: ShellType) -> bool {
+        self.active_provider()
+            .create_manager(&BackendDetection::default())
+            .shell_init_command(shell_type.shell_arg(), &ShellInitOptions::default())
+            .is_some()
+    }
+
     pub(super) fn handle_shell_setup_checked(
         &mut self,
         results: Vec<(ShellType, VerificationResult)>,
     ) {
+        let unsupported: Vec<ShellType> = results
+            .iter()
+            .map(|(shell_type, _)| *shell_type)
+            .filter(|shell_type| !self.can_configure_shell(*shell_type))
+            .collect();
         let AppState::Main(state) = &mut self.state else {
             return;
         };
@@ -53,6 +66,9 @@ impl Versi {
                     VerificationResult::Configured(options) => {
                         detected_options.get_or_insert(options);
                         ShellVerificationStatus::Configured
+                    }
+                    VerificationResult::NotConfigured if unsupported.contains(&shell_type) => {
+                        ShellVerificationStatus::Unsupported
                     }
                     VerificationResult::NotConfigured => ShellVerificationStatus::NotConfigured,
                     VerificationResult::ConfigFileNotFound => ShellVerificationStatus::NoConfigFile,

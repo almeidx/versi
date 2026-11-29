@@ -67,6 +67,8 @@ pub struct ShellSetupStatus {
 pub enum ShellVerificationStatus {
     Configured,
     NotConfigured,
+    /// The active backend cannot be set up in this shell.
+    Unsupported,
     NoConfigFile,
     FunctionalButNotInConfig,
     Error,

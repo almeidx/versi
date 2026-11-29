@@ -206,6 +206,8 @@ fn shell_status(shell: &ShellConfigStatus) -> Element<'_, Message> {
         text(format!("Failed: {error}"))
             .style(theme::danger_text)
             .into()
+    } else if !shell.supported {
+        muted("Not available with this version manager").into()
     } else if shell.config_path.is_none() {
         muted("No config file").into()
     } else {

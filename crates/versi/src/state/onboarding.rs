@@ -48,6 +48,8 @@ pub struct ShellConfigStatus {
     pub shell_type: ShellType,
     pub shell_name: String,
     pub configured: bool,
+    /// Whether the selected backend can be set up in this shell.
+    pub supported: bool,
     pub config_path: Option<PathBuf>,
     pub configuring: bool,
     pub error: Option<AppError>,
