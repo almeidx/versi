@@ -5310,7 +5310,7 @@ dependencies = [
 
 [[package]]
 name = "versi"
-version = "0.13.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -5341,7 +5341,7 @@ dependencies = [
 
 [[package]]
 name = "versi-backend"
-version = "0.13.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -5355,7 +5355,7 @@ dependencies = [
 
 [[package]]
 name = "versi-core"
-version = "0.13.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -5375,7 +5375,7 @@ dependencies = [
 
 [[package]]
 name = "versi-fnm"
-version = "0.13.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "dirs",
@@ -5389,7 +5389,7 @@ dependencies = [
 
 [[package]]
 name = "versi-nvm"
-version = "0.13.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "dirs",
@@ -5402,7 +5402,7 @@ dependencies = [
 
 [[package]]
 name = "versi-pnpm"
-version = "0.13.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "dirs",
@@ -5419,7 +5419,7 @@ dependencies = [
 
 [[package]]
 name = "versi-shell"
-version = "0.13.0"
+version = "1.0.0"
 dependencies = [
  "dirs",
  "tempfile",
