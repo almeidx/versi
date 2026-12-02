@@ -28,6 +28,11 @@ are easy to break across crates.
   `theme.rs`. `plan.rs` holds the pure logic behind the quick actions and
   `shortcuts.rs` the keyboard shortcuts, for both the key handler and the
   shortcut list.
+- `packaging/` holds the Arch Linux and Fedora packages, which install the
+  desktop entry and icons under `data/`. Linux releases are only these packages,
+  so the in-app updater applies updates on macOS alone. The version lives in
+  `Cargo.toml`, `packaging/PKGBUILD` and `packaging/versi.spec`;
+  `.github/scripts/bump-version.sh` changes all three.
 
 When adding a backend, implement the backend traits and add it to `BackendKind`
 (`ALL` and `provider()`); everything that enumerates or looks up backends goes

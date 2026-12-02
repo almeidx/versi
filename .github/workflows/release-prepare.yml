@@ -3,30 +3,36 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "Version bump type"
+        description: Version bump type
         required: true
-        default: "patch"
+        default: patch
         type: choice
         options:
           - patch
           - minor
           - major
-      prerelease:
-        description: "Pre-release identifier (e.g., alpha, beta, rc.1). Leave empty for stable release."
-        required: false
-        default: ""
-        type: string
+          - prerelease
+          - preminor
+          - premajor
+      prerelease_tag:
+        description: Pre-release tag to use when bump is prerelease, preminor or premajor.
+        required: true
+        default: alpha
+        type: choice
+        options:
+          - alpha
+          - beta
+          - rc
 concurrency:
   group: release-prepare
   cancel-in-progress: false
-env:
-  CARGO_TERM_COLOR: always
 jobs:
   prepare:
     name: Prepare Release PR
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      issues: write
       pull-requests: write
     steps:
       - uses: actions/checkout@v7
@@ -38,84 +44,52 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-      - name: Get current version
-        id: current
-        run: |
-          CURRENT_VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
-          echo "Current version: $CURRENT_VERSION"
-          echo "version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
-
-      - name: Calculate new version
+      - name: Bump version
         id: bump
+        env:
+          BUMP: ${{ inputs.bump }}
+          PRERELEASE_TAG: ${{ inputs.prerelease_tag }}
         run: |
-          CURRENT="${{ steps.current.outputs.version }}"
-          BUMP="${{ inputs.bump }}"
-          PRERELEASE="${{ inputs.prerelease }}"
-
-          # Check if current version has a prerelease suffix
-          CURRENT_BASE="${CURRENT%%-*}"
-          CURRENT_PRERELEASE="${CURRENT#*-}"
-          if [ "$CURRENT_PRERELEASE" = "$CURRENT" ]; then
-            CURRENT_PRERELEASE=""
-          fi
-
-          # Parse base version
-          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_BASE"
-
-          # Only bump if: no prerelease requested, OR current has no prerelease
-          # (i.e., don't bump when going from prerelease to prerelease)
-          if [ -z "$PRERELEASE" ] || [ -z "$CURRENT_PRERELEASE" ]; then
-            case "$BUMP" in
-              major)
-                MAJOR=$((MAJOR + 1))
-                MINOR=0
-                PATCH=0
-                ;;
-              minor)
-                MINOR=$((MINOR + 1))
-                PATCH=0
-                ;;
-              patch)
-                PATCH=$((PATCH + 1))
-                ;;
-            esac
-          fi
-
-          NEW_VERSION="$MAJOR.$MINOR.$PATCH"
-
-          if [ -n "$PRERELEASE" ]; then
-            NEW_VERSION="$NEW_VERSION-$PRERELEASE"
-          fi
-
-          TAG="v$NEW_VERSION"
+          VERSION="$(.github/scripts/bump-version.sh "$BUMP" "$PRERELEASE_TAG")"
+          TAG="v$VERSION"
           BRANCH="release/$TAG"
 
-          echo "New version: $NEW_VERSION"
+          echo "New version: $VERSION"
           echo "Tag: $TAG"
           echo "Branch: $BRANCH"
-          echo "version=$NEW_VERSION" >> $GITHUB_OUTPUT
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "branch=$BRANCH" >> $GITHUB_OUTPUT
+          {
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "branch=$BRANCH"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Generate changelog
-        id: changelog
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # The workspace crates take their version from Cargo.toml, and the packages build with --locked.
+      - name: Update Cargo.lock
+        run: cargo update --workspace
+
+      - name: Generate changelog section
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
         run: |
-          VERSION="${{ steps.bump.outputs.version }}"
           TODAY=$(date +%Y-%m-%d)
-
-          # Get the previous tag
-          PREVIOUS_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
-
-          # Generate commit list
-          if [ -n "$PREVIOUS_TAG" ]; then
-            echo "Generating changelog from $PREVIOUS_TAG to HEAD"
-            COMMITS=$(git log --pretty=format:"- %s" "$PREVIOUS_TAG"..HEAD --no-merges | grep -v "^- chore: bump version" || true)
+          if [[ "$VERSION" == *-* ]]; then
+            PREVIOUS_TAG=$(git describe --tags --abbrev=0 2>/dev/null || true)
           else
-            echo "No previous tag found, generating full changelog"
-            COMMITS=$(git log --pretty=format:"- %s" --no-merges | grep -v "^- chore: bump version" || true)
+            # A stable release lists everything since the previous stable release, not only since its last prerelease.
+            PREVIOUS_TAG=$(git describe --tags --abbrev=0 --exclude '*-*' 2>/dev/null || true)
           fi
 
-          # Build the new changelog section
+          if [ -n "$PREVIOUS_TAG" ]; then
+            echo "Generating changelog from $PREVIOUS_TAG to HEAD"
+            COMMITS=$(git log --pretty=format:"- %s" "$PREVIOUS_TAG"..HEAD --no-merges | grep -v "^- chore: release" || true)
+          else
+            echo "No previous tag found, generating full changelog"
+            COMMITS=$(git log --pretty=format:"- %s" --no-merges | grep -v "^- chore: release" || true)
+          fi
+
           {
             echo "## [$VERSION] - $TODAY"
             echo ""
@@ -132,14 +106,14 @@ jobs:
       - name: Update CHANGELOG.md
         run: |
           if [ -f CHANGELOG.md ]; then
-            # Insert new section after the header
-            head -n 4 CHANGELOG.md > CHANGELOG.new.md
-            echo "" >> CHANGELOG.new.md
-            cat new_section.txt >> CHANGELOG.new.md
-            tail -n +5 CHANGELOG.md >> CHANGELOG.new.md
+            # Insert before the first release section, however long the header is; append if there is none yet.
+            awk '
+              !done && /^## \[/ { while ((getline line < "new_section.txt") > 0) print line; done = 1 }
+              { print }
+              END { if (!done) while ((getline line < "new_section.txt") > 0) print line }
+            ' CHANGELOG.md > CHANGELOG.new.md
             mv CHANGELOG.new.md CHANGELOG.md
           else
-            # Create new CHANGELOG.md
             {
               echo "# Changelog"
               echo ""
@@ -152,27 +126,20 @@ jobs:
           rm new_section.txt
           cat CHANGELOG.md
 
-      - name: Update Cargo.toml version
-        run: |
-          NEW_VERSION="${{ steps.bump.outputs.version }}"
-          sed -i "s/^version = \".*\"/version = \"$NEW_VERSION\"/" Cargo.toml
-          echo "Updated Cargo.toml to version $NEW_VERSION"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Update Cargo.lock
-        run: cargo update --workspace
-
       - name: Create release branch and push
+        env:
+          TAG: ${{ steps.bump.outputs.tag }}
+          BRANCH: ${{ steps.bump.outputs.branch }}
         run: |
-          TAG="${{ steps.bump.outputs.tag }}"
-          BRANCH="${{ steps.bump.outputs.branch }}"
-
-          git checkout -b "$BRANCH"
-          git add Cargo.toml Cargo.lock CHANGELOG.md
+          git checkout -B "$BRANCH"
+          git add Cargo.toml Cargo.lock packaging/PKGBUILD packaging/versi.spec CHANGELOG.md
           git commit -m "chore: release $TAG"
-          git push --force origin "$BRANCH"
+          git push --force-with-lease origin "$BRANCH"
+
+      - name: Ensure release label
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh label create release --description "Release preparation" --color 0E8A16 --force
 
       - name: Create PR
         env:
@@ -180,17 +147,22 @@ jobs:
           VERSION: ${{ steps.bump.outputs.version }}
           TAG: ${{ steps.bump.outputs.tag }}
         run: |
+          TITLE="Release $TAG"
+          if [[ "$VERSION" == *-* ]]; then
+            TITLE="Prerelease $TAG"
+          fi
+
           gh pr create \
-            --title "Release $TAG" \
+            --title "$TITLE" \
             --body "## Release $TAG
 
           This PR prepares the release of version $VERSION.
 
           ### Changes
-          - Updated version in Cargo.toml to $VERSION
-          - Updated CHANGELOG.md with changes since last release
+          - Updated Cargo.toml, Cargo.lock, packaging/PKGBUILD and packaging/versi.spec to $VERSION
+          - Updated CHANGELOG.md with changes since the previous tag
 
           ### After Merge
-          When this PR is merged, the release workflow will automatically create the git tag, build release artifacts, and create the GitHub Release." \
-            --label "release" \
+          When this PR is merged, the release workflow will build the Arch Linux and Fedora packages and the macOS app, tag the merge commit, and create the GitHub Release." \
+            --label release \
             --base main

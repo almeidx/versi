@@ -30,7 +30,6 @@ log = "0.4.35"
 simplelog = { version = "0.12.2", default-features = false, features = ["termcolor"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 tempfile = "3.27.0"
-self-replace = "1.5.1"
 futures-util = "0.3.34"
 sha2 = "0.11.2"
 semver = "1.0.28"

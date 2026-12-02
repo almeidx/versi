@@ -1,0 +1,30 @@
+# Builds the source tree this file lives in: cd packaging && makepkg -sif
+pkgname=versi
+# pkgver and pkgrel are updated by .github/scripts/bump-version.sh when a release is prepared.
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Native desktop app for managing Node.js versions'
+url='https://github.com/almeidx/versi'
+arch=('x86_64' 'aarch64')
+license=('GPL-3.0-only')
+# libayatana-appindicator is loaded at run time, for the tray icon.
+depends=('gtk3' 'libayatana-appindicator' 'hicolor-icon-theme')
+makedepends=('cargo')
+# Cargo's release profile does the LTO and strips the binary. makepkg's -flto would only reach the
+# C code of the crates, as objects the Rust linker cannot read.
+options=('!lto' '!debug')
+
+build() {
+  cd "$startdir/.."
+  cargo build --release --locked --package versi --target-dir "$srcdir/target"
+}
+
+package() {
+  cd "$startdir/.."
+  install -Dm755 "$srcdir/target/release/versi" -t "$pkgdir/usr/bin"
+  install -Dm644 data/dev.almeidx.versi.desktop -t "$pkgdir/usr/share/applications"
+  local icon
+  for icon in data/icons/hicolor/*/apps/versi.png; do
+    install -Dm644 "$icon" "$pkgdir/usr/share/${icon#data/}"
+  done
+}

@@ -18,39 +18,36 @@ With pnpm, installing another Node.js version replaces the current one: pnpm kee
 
 ## Install
 
-Download the archive for your platform from [Releases](https://github.com/almeidx/versi/releases):
+[Releases](https://github.com/almeidx/versi/releases) have packages for Arch Linux and Fedora, and the app for macOS:
 
-| Platform              | Download                |
-| --------------------- | ----------------------- |
-| macOS (Apple Silicon) | `versi-macos-arm64.zip` |
-| macOS (Intel)         | `versi-macos-x64.zip`   |
-| Linux (x64)           | `versi-linux-x64.zip`   |
-| Linux (ARM64)         | `versi-linux-arm64.zip` |
-
-**macOS:** extract and run `./install.sh`. It clears the quarantine attribute and moves `Versi.app` to Applications. To do it by hand, drag the app to `/Applications` and run `xattr -cr /Applications/Versi.app`.
-
-**Linux:**
-
-```bash
-unzip versi-linux-x64.zip
-sudo mv versi /usr/local/bin/
-mv dev.almeidx.versi.desktop ~/.local/share/applications/   # optional desktop entry
+```sh
+sudo pacman -U versi-*-x86_64.pkg.tar.zst # Arch
+sudo dnf install ./versi-*.x86_64.rpm     # Fedora
 ```
+
+On macOS, unzip `versi-*-macos-arm64.zip` (Apple Silicon) or `versi-*-macos-x64.zip` (Intel) and run `./install.sh`.
+It moves `Versi.app` to Applications and clears the quarantine attribute, as the app is not notarized.
 
 On first launch Versi detects your version manager and walks you through setup. Press `?` for keyboard shortcuts.
 
+Versi tells you when a new release is out. On macOS it installs the update itself; on Linux, install the new package.
+
 ## Build from source
 
-Needs a stable [Rust](https://rustup.rs/) toolchain. On Linux, also the GTK and AppIndicator headers:
+Requires a stable [Rust](https://rustup.rs/) toolchain and, on Linux, GTK 3 and libayatana-appindicator.
 
-```bash
-sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev
-```
+```sh
+# Arch
+cd packaging && makepkg -sif
 
-```bash
-git clone https://github.com/almeidx/versi.git
-cd versi
-cargo build -p versi --release   # target/release/versi
+# Fedora
+sudo dnf install rpm-build
+sudo dnf builddep packaging/versi.spec
+rpmbuild -bb --build-in-place --define "_topdir $PWD/rpmbuild" packaging/versi.spec
+sudo dnf install ./rpmbuild/RPMS/*/versi-*.rpm
+
+# macOS
+cargo build -p versi --release # target/release/versi
 ```
 
 ## Development

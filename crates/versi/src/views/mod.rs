@@ -133,18 +133,17 @@ fn app_update<'a>(
     let version = &update.latest_version;
     match progress {
         AppUpdateState::Idle => {
-            let action = if update.download.is_some() {
-                Message::StartAppUpdate
+            let links = if update.download.is_some() {
+                row![
+                    widgets::link("Update", Message::StartAppUpdate),
+                    widgets::link("Release notes", Message::OpenAppUpdate),
+                ]
             } else {
-                Message::OpenAppUpdate
+                row![widgets::link("Download", Message::OpenAppUpdate)]
             };
             column![
                 muted(format!("Versi {version} is available")),
-                row![
-                    widgets::link("Update", action),
-                    widgets::link("Release notes", Message::OpenAppUpdate),
-                ]
-                .spacing(10),
+                links.spacing(10),
             ]
             .spacing(2)
             .into()

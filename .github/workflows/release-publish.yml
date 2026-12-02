@@ -3,9 +3,8 @@ on:
   pull_request:
     types: [closed]
     branches: [main]
-concurrency:
-  group: release-publish
-  cancel-in-progress: false
+permissions:
+  contents: read
 env:
   CARGO_TERM_COLOR: always
 jobs:
@@ -18,23 +17,40 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
 
       - name: Get version
         id: version
         run: |
-          VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ -z "$VERSION" ]; then
+            echo "No version in Cargo.toml"
+            exit 1
+          fi
           TAG="v$VERSION"
           echo "Version: $VERSION"
           echo "Tag: $TAG"
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-  build-macos:
-    name: Build macOS (Universal)
+  packages:
+    name: Packages
+    needs: version
+    uses: ./.github/workflows/packages.yml
+    with:
+      ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+  macos:
+    name: macOS
     needs: version
     runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -47,133 +63,45 @@ jobs:
           shared-key: macos-universal
           cache-on-failure: true
 
-      - name: Build ARM64
-        run: cargo build --release --target aarch64-apple-darwin
-
-      - name: Build x64
-        run: cargo build --release --target x86_64-apple-darwin
-
-      - name: Prepare artifacts
+      # The in-app updater looks for these archive names.
+      - name: Build app bundles
         run: |
-          VERSION="${{ needs.version.outputs.version }}"
           mkdir -p dist
+          for arch in arm64:aarch64 x64:x86_64; do
+            name="${arch%%:*}"
+            target="${arch##*:}-apple-darwin"
+            bundle="dist/$name/Versi.app/Contents"
 
-          # Create ARM64 .app bundle
-          mkdir -p "dist/arm64/Versi.app/Contents/MacOS"
-          mkdir -p "dist/arm64/Versi.app/Contents/Resources"
-          cp target/aarch64-apple-darwin/release/versi "dist/arm64/Versi.app/Contents/MacOS/"
-          cp assets/AppIcon.icns "dist/arm64/Versi.app/Contents/Resources/"
-          sed "s/VERSION_PLACEHOLDER/$VERSION/g" assets/Info.plist > "dist/arm64/Versi.app/Contents/Info.plist"
-          cp scripts/install.sh "dist/arm64/install.sh"
-          cd dist/arm64 && zip -r "../versi-${VERSION}-macos-arm64.zip" "Versi.app" "install.sh" && cd -
+            cargo build --release --locked --package versi --target "$target"
 
-          # Create x64 .app bundle
-          mkdir -p "dist/x64/Versi.app/Contents/MacOS"
-          mkdir -p "dist/x64/Versi.app/Contents/Resources"
-          cp target/x86_64-apple-darwin/release/versi "dist/x64/Versi.app/Contents/MacOS/"
-          cp assets/AppIcon.icns "dist/x64/Versi.app/Contents/Resources/"
-          sed "s/VERSION_PLACEHOLDER/$VERSION/g" assets/Info.plist > "dist/x64/Versi.app/Contents/Info.plist"
-          cp scripts/install.sh "dist/x64/install.sh"
-          cd dist/x64 && zip -r "../versi-${VERSION}-macos-x64.zip" "Versi.app" "install.sh" && cd -
+            mkdir -p "$bundle/MacOS" "$bundle/Resources"
+            cp "target/$target/release/versi" "$bundle/MacOS/"
+            cp assets/AppIcon.icns "$bundle/Resources/"
+            sed "s/VERSION_PLACEHOLDER/$VERSION/g" assets/Info.plist > "$bundle/Info.plist"
+            cp scripts/install.sh "dist/$name/"
+            (cd "dist/$name" && zip -r "../versi-$VERSION-macos-$name.zip" Versi.app install.sh)
+          done
 
-      - name: Upload ARM64 artifact
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
-          name: versi-macos-arm64
-          path: dist/versi-${{ needs.version.outputs.version }}-macos-arm64.zip
-
-      - name: Upload x64 artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: versi-macos-x64
-          path: dist/versi-${{ needs.version.outputs.version }}-macos-x64.zip
-
-  build-linux-x64:
-    name: Build Linux (x64)
-    needs: version
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: linux-x64
-          cache-on-failure: true
-
-      - name: Build
-        run: cargo build --release --target x86_64-unknown-linux-gnu
-
-      - name: Prepare artifact
-        run: |
-          VERSION="${{ needs.version.outputs.version }}"
-          mkdir -p dist/pkg
-          cp target/x86_64-unknown-linux-gnu/release/versi dist/pkg/
-          cp assets/dev.almeidx.versi.desktop dist/pkg/
-          cp assets/logo.png dist/pkg/versi.png
-          cp scripts/install.sh dist/pkg/install.sh
-          cd dist/pkg && zip "../versi-${VERSION}-linux-x64.zip" versi dev.almeidx.versi.desktop versi.png install.sh && cd -
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: versi-linux-x64
-          path: dist/versi-${{ needs.version.outputs.version }}-linux-x64.zip
-
-  build-linux-arm64:
-    name: Build Linux (ARM64)
-    needs: version
-    runs-on: ubuntu-26.04-arm
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: linux-arm64
-          cache-on-failure: true
-
-      - name: Build
-        run: cargo build --release --target aarch64-unknown-linux-gnu
-
-      - name: Prepare artifact
-        run: |
-          VERSION="${{ needs.version.outputs.version }}"
-          mkdir -p dist/pkg
-          cp target/aarch64-unknown-linux-gnu/release/versi dist/pkg/
-          cp assets/dev.almeidx.versi.desktop dist/pkg/
-          cp assets/logo.png dist/pkg/versi.png
-          cp scripts/install.sh dist/pkg/install.sh
-          cd dist/pkg && zip "../versi-${VERSION}-linux-arm64.zip" versi dev.almeidx.versi.desktop versi.png install.sh && cd -
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: versi-linux-arm64
-          path: dist/versi-${{ needs.version.outputs.version }}-linux-arm64.zip
+          name: versi-macos
+          path: dist/*.zip
+          if-no-files-found: error
 
   release:
     name: Create Tag & Release
-    needs: [version, build-macos, build-linux-x64, build-linux-arm64]
+    needs: [version, packages, macos]
     runs-on: ubuntu-latest
+    # Not workflow-level: every closed PR starts this workflow, and a newer run cancels a pending one in its group.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+      SHA: ${{ github.event.pull_request.merge_commit_sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -185,23 +113,31 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-      - name: Create tag
-        run: |
-          TAG="${{ needs.version.outputs.tag }}"
-          git tag -a "$TAG" -m "Release $TAG"
-          git push origin "$TAG"
-
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
           path: artifacts
 
-      - name: Extract changelog for this version
-        id: changelog
+      # Check the assets before anything is tagged.
+      - name: Collect release assets
         run: |
-          VERSION="${{ needs.version.outputs.version }}"
+          mkdir -p release-assets
+          find artifacts -type f -exec cp {} release-assets/ \;
+          ls -la release-assets/
 
-          # Extract the section for this version from CHANGELOG.md
+          PKGVER="${VERSION/-/}"
+          RPM_VERSION="${VERSION/-/\~}"
+          shopt -s nullglob
+          arch=(release-assets/versi-"$PKGVER"-*-x86_64.pkg.tar.zst)
+          fedora=(release-assets/versi-"$RPM_VERSION"-*.x86_64.rpm)
+          macos=(release-assets/versi-"$VERSION"-macos-{arm64,x64}.zip)
+          if [ "${#arch[@]}" -ne 1 ] || [ "${#fedora[@]}" -ne 1 ] || [ "${#macos[@]}" -ne 2 ]; then
+            echo "Expected one Arch package for $PKGVER, one Fedora package for $RPM_VERSION and two macOS archives"
+            exit 1
+          fi
+
+      - name: Extract changelog for this version
+        run: |
           awk -v ver="$VERSION" '
             /^## \[/ {
               if (found) exit
@@ -210,7 +146,6 @@ jobs:
             found { print }
           ' CHANGELOG.md > release_notes.txt
 
-          # If no specific section found, use a generic message
           if [ ! -s release_notes.txt ]; then
             echo "## [$VERSION]" > release_notes.txt
             echo "" >> release_notes.txt
@@ -219,20 +154,39 @@ jobs:
 
           cat release_notes.txt
 
-      - name: Collect release assets
+      # A rerun after a failed release step reuses the tag it already pushed for this commit.
+      - name: Create tag
         run: |
-          mkdir -p release-assets
-          find artifacts -type f -exec cp {} release-assets/ \;
-          ls -la release-assets/
+          git fetch --tags --force
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            if [ "$(git rev-parse "$TAG^{commit}")" != "$SHA" ]; then
+              echo "Tag $TAG already exists on another commit"
+              exit 1
+            fi
+            echo "Tag $TAG already points to $SHA"
+          else
+            git tag -a "$TAG" -m "Release $TAG"
+            git push origin "$TAG"
+          fi
 
-      - name: Create Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.version.outputs.tag }}
-          name: ${{ needs.version.outputs.tag }}
-          body_path: release_notes.txt
-          draft: false
-          prerelease: ${{ contains(needs.version.outputs.version, '-') }}
-          files: release-assets/*
+      # Upload everything to a draft first, so a release is never published with assets missing.
+      # A draft left behind by a failed run is replaced.
+      - name: Create GitHub Release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if IS_DRAFT=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$IS_DRAFT" != "true" ]; then
+              echo "Release $TAG is already published"
+              exit 1
+            fi
+            gh release delete "$TAG" --yes
+          fi
+
+          args=(--draft --verify-tag --title "$TAG" --notes-file release_notes.txt)
+          if [[ "$VERSION" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+
+          gh release create "$TAG" release-assets/* "${args[@]}"
+          gh release edit "$TAG" --draft=false

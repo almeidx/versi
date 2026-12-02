@@ -20,3 +20,12 @@ target
 .claude/
 
 .DS_Store
+
+# makepkg
+/packaging/src/
+/packaging/pkg/
+/packaging/*.pkg.tar.*
+# rpmbuild --build-in-place
+/rpmbuild/
+/debug*.list
+/elfbins.list

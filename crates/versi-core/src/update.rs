@@ -44,12 +44,12 @@ struct GitHubRelease {
     assets: Vec<GitHubAsset>,
 }
 
+/// The archive of the macOS app. Linux releases are distribution packages, which the package
+/// manager installs.
 fn asset_name(version: &str) -> Option<String> {
     let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "macos-arm64",
         ("macos", "x86_64") => "macos-x64",
-        ("linux", "x86_64") => "linux-x64",
-        ("linux", "aarch64") => "linux-arm64",
         _ => return None,
     };
     Some(format!("versi-{version}-{platform}.zip"))
