@@ -3,7 +3,7 @@
 
 Name:           versi
 # Version, Release and the changelog are updated by .github/scripts/bump-version.sh when a release is prepared.
-Version:        1.0.0
+Version:        1.0.1
 Release:        1%{?dist}
 Summary:        Native desktop app for managing Node.js versions
 License:        GPL-3.0-only
@@ -48,5 +48,8 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/dev.almeidx.versi.des
 %{_datadir}/icons/hicolor/*/apps/%{name}.png
 
 %changelog
+* Wed Dec 02 2026 almeidx - 1.0.1-1
+- Update to 1.0.1
+
 * Tue Dec 01 2026 almeidx - 1.0.0-1
 - Initial package
