@@ -6,6 +6,10 @@ use crate::http::{FetchError, get_json};
 /// Versi's own repository on GitHub, as `owner/name`.
 pub const GITHUB_REPO: &str = "almeidx/versi";
 
+/// Whether new versions of Versi arrive through the system's package manager, from the repository
+/// the packages are published to.
+pub const UPDATES_THROUGH_PACKAGE_MANAGER: bool = cfg!(target_os = "linux");
+
 #[derive(Debug, Clone)]
 pub struct AppUpdate {
     pub latest_version: String,

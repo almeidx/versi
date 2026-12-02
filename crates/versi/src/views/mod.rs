@@ -133,20 +133,26 @@ fn app_update<'a>(
     let version = &update.latest_version;
     match progress {
         AppUpdateState::Idle => {
-            let links = if update.download.is_some() {
-                row![
-                    widgets::link("Update", Message::StartAppUpdate),
-                    widgets::link("Release notes", Message::OpenAppUpdate),
-                ]
+            let (notice, links) = if update.download.is_some() {
+                (
+                    format!("Versi {version} is available"),
+                    row![
+                        widgets::link("Update", Message::StartAppUpdate),
+                        widgets::link("Release notes", Message::OpenAppUpdate),
+                    ],
+                )
+            } else if versi_core::UPDATES_THROUGH_PACKAGE_MANAGER {
+                (
+                    format!("Versi {version} is available from your package manager"),
+                    row![widgets::link("Release notes", Message::OpenAppUpdate)],
+                )
             } else {
-                row![widgets::link("Download", Message::OpenAppUpdate)]
+                (
+                    format!("Versi {version} is available"),
+                    row![widgets::link("Download", Message::OpenAppUpdate)],
+                )
             };
-            column![
-                muted(format!("Versi {version} is available")),
-                links.spacing(10),
-            ]
-            .spacing(2)
-            .into()
+            column![muted(notice), links.spacing(10)].spacing(2).into()
         }
         AppUpdateState::InProgress(UpdateProgress::Downloading { downloaded, total }) => {
             muted(format!(

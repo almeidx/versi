@@ -20,6 +20,6 @@ pub use paths::{
 pub use schedule::{ReleaseSchedule, VersionSchedule, fetch_release_schedule};
 pub use security::{CachedPreparedAdvisory, SecurityAdvisory, fetch_security_advisories};
 pub use update::{
-    AppUpdate, BackendUpdate, GITHUB_REPO, UpdateDownload, check_for_update,
-    check_github_backend_update,
+    AppUpdate, BackendUpdate, GITHUB_REPO, UPDATES_THROUGH_PACKAGE_MANAGER, UpdateDownload,
+    check_for_update, check_github_backend_update,
 };

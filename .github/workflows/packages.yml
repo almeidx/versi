@@ -35,9 +35,7 @@ jobs:
         run: |
           mkdir -p dist
           cp packaging/versi-*.pkg.tar.zst dist/
-          cd dist
-          for package in *; do sha256sum "$package" > "$package.sha256"; done
-          ls -la
+          ls -la dist
 
       - uses: actions/upload-artifact@v7
         with:
@@ -67,9 +65,7 @@ jobs:
         run: |
           mkdir -p dist
           cp rpmbuild/RPMS/*/versi-*.rpm dist/
-          cd dist
-          for package in *; do sha256sum "$package" > "$package.sha256"; done
-          ls -la
+          ls -la dist
 
       - uses: actions/upload-artifact@v7
         with:

@@ -169,6 +169,20 @@ jobs:
             git push origin "$TAG"
           fi
 
+      # Signs the packages where they are, so the release below has the files the repository serves.
+      - name: Publish to the package repository
+        uses: almeidx/publish-package-repo@v1
+        with:
+          repo-name: almeidx
+          packages: |
+            release-assets/*.pkg.tar.zst
+            release-assets/*.rpm
+          bucket: pkgs
+          endpoint: ${{ secrets.R2_ENDPOINT }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          gpg-private-key: ${{ secrets.REPO_GPG_KEY }}
+
       # Upload everything to a draft first, so a release is never published with assets missing.
       # A draft left behind by a failed run is replaced.
       - name: Create GitHub Release

@@ -18,19 +18,36 @@ With pnpm, installing another Node.js version replaces the current one: pnpm kee
 
 ## Install
 
-[Releases](https://github.com/almeidx/versi/releases) have packages for Arch Linux and Fedora, and the app for macOS:
+On Arch Linux and Fedora, Versi comes from a package repository and updates with the rest of the system.
 
 ```sh
-sudo pacman -U versi-*-x86_64.pkg.tar.zst # Arch
-sudo dnf install ./versi-*.x86_64.rpm     # Fedora
+# Arch
+curl -fsSL https://pkgs.almeidx.dev/key.asc | sudo pacman-key --add -
+sudo pacman-key --lsign-key E24E5216F8F7623055A806469D332CA71800DFB8
+printf '\n[almeidx]\nServer = https://pkgs.almeidx.dev/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Sy versi
 ```
 
-On macOS, unzip `versi-*-macos-arm64.zip` (Apple Silicon) or `versi-*-macos-x64.zip` (Intel) and run `./install.sh`.
-It moves `Versi.app` to Applications and clears the quarantine attribute, as the app is not notarized.
+```sh
+# Fedora
+sudo tee /etc/yum.repos.d/almeidx.repo << 'EOF'
+[almeidx]
+name=almeidx
+baseurl=https://pkgs.almeidx.dev/fedora/$releasever/$basearch
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://pkgs.almeidx.dev/key.asc
+EOF
+sudo dnf install versi
+```
+
+The Fedora package is built for the current Fedora release only.
+
+On macOS, download `versi-*-macos-arm64.zip` (Apple Silicon) or `versi-*-macos-x64.zip` (Intel) from
+[Releases](https://github.com/almeidx/versi/releases), unzip it and run `./install.sh`. It moves `Versi.app` to
+Applications and clears the quarantine attribute, as the app is not notarized. Versi then updates itself.
 
 On first launch Versi detects your version manager and walks you through setup. Press `?` for keyboard shortcuts.
-
-Versi tells you when a new release is out. On macOS it installs the update itself; on Linux, install the new package.
 
 ## Build from source
 

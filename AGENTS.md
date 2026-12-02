@@ -30,6 +30,7 @@ are easy to break across crates.
   shortcut list.
 - `packaging/` holds the Arch Linux and Fedora packages, which install the
   desktop entry and icons under `data/`. Linux releases are only these packages,
+  signed and published to the pacman and dnf repository at `pkgs.almeidx.dev`,
   so the in-app updater applies updates on macOS alone. The version lives in
   `Cargo.toml`, `packaging/PKGBUILD` and `packaging/versi.spec`;
   `.github/scripts/bump-version.sh` changes all three.
