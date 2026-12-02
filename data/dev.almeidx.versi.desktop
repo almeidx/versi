@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Versi
+GenericName=Node.js Version Manager
+Comment=Install, update and switch between Node.js versions
+Exec=versi
+Icon=versi
+Terminal=false
+Categories=Development;
+Keywords=node;nodejs;npm;fnm;nvm;pnpm;version;manager;
+StartupNotify=true
+StartupWMClass=dev.almeidx.versi
