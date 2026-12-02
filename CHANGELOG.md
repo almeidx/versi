@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 
 
+## [1.0.1] - 2026-12-02
+
+- feat: publish the Linux packages to a signed package repository
+- feat: add the desktop entry and icons the packages install
+- feat!: ship Linux releases as Arch and Fedora packages
+- docs: simplify README
+
 ## [1.0.0] - 2026-11-29
 
 - deps: Update Rust crate zip to 9.9.0 (#211)

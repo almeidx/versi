@@ -1,7 +1,7 @@
 # Builds the source tree this file lives in: cd packaging && makepkg -sif
 pkgname=versi
 # pkgver and pkgrel are updated by .github/scripts/bump-version.sh when a release is prepared.
-pkgver=1.0.0
+pkgver=1.0.1
 pkgrel=1
 pkgdesc='Native desktop app for managing Node.js versions'
 url='https://github.com/almeidx/versi'
