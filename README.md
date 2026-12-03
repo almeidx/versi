@@ -37,6 +37,7 @@ baseurl=https://pkgs.almeidx.dev/fedora/$releasever/$basearch
 gpgcheck=1
 repo_gpgcheck=1
 gpgkey=https://pkgs.almeidx.dev/key.asc
+skip_if_unavailable=1
 EOF
 sudo dnf install versi
 ```
