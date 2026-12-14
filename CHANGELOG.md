@@ -3,6 +3,17 @@
 All notable changes to this project will be documented in this file.
 
 
+## [1.0.2] - 2026-12-14
+
+- feat: redraw the app icon and install it as a scalable SVG
+- deps: Update patch/minor dependencies (#217)
+- deps: Lock file maintenance (#218)
+- deps: Update Rust crate tray-icon to 0.28.0 (#216)
+- deps: Lock file maintenance (#215)
+- deps: Update Rust crate zbus to 6.6.0 (#214)
+- docs: skip the package repository on a Fedora release without packages yet
+- ci: remove the manual package repository publish
+
 ## [1.0.1] - 2026-12-02
 
 - feat: publish the Linux packages to a signed package repository
