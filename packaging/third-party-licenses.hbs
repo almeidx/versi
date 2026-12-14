@@ -1,0 +1,17 @@
+Versi includes the software listed below, under these licenses:
+
+{{#each overview}}
+  {{{name}}}
+{{/each}}
+{{#each licenses}}
+
+================================================================================
+{{{name}}}
+
+Used by:
+{{#each used_by}}
+  {{crate.name}} {{crate.version}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

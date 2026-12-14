@@ -31,7 +31,10 @@ are easy to break across crates.
 - `packaging/` holds the Arch Linux and Fedora packages, which install the
   desktop entry and icons under `data/`. Linux releases are only these packages,
   signed and published to the pacman and dnf repository at `pkgs.almeidx.dev`,
-  so the in-app updater applies updates on macOS alone. The version lives in
+  so the in-app updater applies updates on macOS alone. The packages and the
+  macOS bundles carry the license of every crate in the binary, collected by
+  `scripts/third-party-licenses.sh`; `packaging/about.toml` lists the licenses
+  accepted, so a dependency under a new one fails the build. The version lives in
   `Cargo.toml`, `packaging/PKGBUILD` and `packaging/versi.spec`;
   `.github/scripts/bump-version.sh` changes all three.
 
