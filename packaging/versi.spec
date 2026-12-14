@@ -33,7 +33,7 @@ cargo build --release --locked --package %{name}
 %install
 install -Dpm 0755 target/release/%{name} -t %{buildroot}%{_bindir}
 install -Dpm 0644 data/dev.almeidx.versi.desktop -t %{buildroot}%{_datadir}/applications
-for icon in data/icons/hicolor/*/apps/%{name}.png; do
+for icon in data/icons/hicolor/*/apps/%{name}.*; do
   install -Dpm 0644 "$icon" "%{buildroot}%{_datadir}/${icon#data/}"
 done
 
@@ -46,6 +46,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/dev.almeidx.versi.des
 %{_bindir}/%{name}
 %{_datadir}/applications/dev.almeidx.versi.desktop
 %{_datadir}/icons/hicolor/*/apps/%{name}.png
+%{_datadir}/icons/hicolor/*/apps/%{name}.svg
 
 %changelog
 * Wed Dec 02 2026 almeidx - 1.0.1-1

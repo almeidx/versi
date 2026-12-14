@@ -24,7 +24,7 @@ package() {
   install -Dm755 "$srcdir/target/release/versi" -t "$pkgdir/usr/bin"
   install -Dm644 data/dev.almeidx.versi.desktop -t "$pkgdir/usr/share/applications"
   local icon
-  for icon in data/icons/hicolor/*/apps/versi.png; do
+  for icon in data/icons/hicolor/*/apps/versi.*; do
     install -Dm644 "$icon" "$pkgdir/usr/share/${icon#data/}"
   done
 }
