@@ -17,14 +17,12 @@ options=('!lto' '!debug')
 build() {
   cd "$startdir/.."
   cargo build --release --locked --package versi --target-dir "$srcdir/target"
-  scripts/third-party-licenses.sh "$srcdir/THIRD-PARTY-LICENSES.txt"
 }
 
 package() {
   cd "$startdir/.."
   install -Dm755 "$srcdir/target/release/versi" -t "$pkgdir/usr/bin"
   install -Dm644 data/dev.almeidx.versi.desktop -t "$pkgdir/usr/share/applications"
-  install -Dm644 "$srcdir/THIRD-PARTY-LICENSES.txt" -t "$pkgdir/usr/share/licenses/versi"
   local icon
   for icon in data/icons/hicolor/*/apps/versi.*; do
     install -Dm644 "$icon" "$pkgdir/usr/share/${icon#data/}"

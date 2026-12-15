@@ -80,8 +80,3 @@ jobs:
       - name: Build
         if: runner.os == 'macOS'
         run: cargo build --release --target ${{ matrix.target }}
-
-      # The packages job runs it on Linux; on macOS only a release would.
-      - name: Collect third-party licenses
-        if: runner.os == 'macOS'
-        run: scripts/third-party-licenses.sh target/THIRD-PARTY-LICENSES.txt

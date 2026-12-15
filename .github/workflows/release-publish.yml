@@ -67,7 +67,6 @@ jobs:
       - name: Build app bundles
         run: |
           mkdir -p dist
-          scripts/third-party-licenses.sh dist/THIRD-PARTY-LICENSES.txt
           for arch in arm64:aarch64 x64:x86_64; do
             name="${arch%%:*}"
             target="${arch##*:}-apple-darwin"
@@ -77,7 +76,7 @@ jobs:
 
             mkdir -p "$bundle/MacOS" "$bundle/Resources"
             cp "target/$target/release/versi" "$bundle/MacOS/"
-            cp assets/AppIcon.icns LICENSE dist/THIRD-PARTY-LICENSES.txt "$bundle/Resources/"
+            cp assets/AppIcon.icns LICENSE "$bundle/Resources/"
             sed "s/VERSION_PLACEHOLDER/$VERSION/g" assets/Info.plist > "$bundle/Info.plist"
             cp scripts/install.sh "dist/$name/"
             (cd "dist/$name" && zip -r "../versi-$VERSION-macos-$name.zip" Versi.app install.sh)

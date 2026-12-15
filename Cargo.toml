@@ -14,7 +14,6 @@ members = [
 version = "1.0.1"
 edition = "2024"
 license = "GPL-3.0-only"
-publish = false
 
 [workspace.dependencies]
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "process", "io-util", "fs", "time", "sync"] }

@@ -11,8 +11,6 @@ URL:            https://github.com/almeidx/versi
 Source:         %{url}/archive/v%{version_no_tilde}/%{name}-%{version_no_tilde}.tar.gz
 
 BuildRequires:  cargo
-# scripts/third-party-licenses.sh downloads cargo-about with it.
-BuildRequires:  /usr/bin/curl
 BuildRequires:  gcc
 BuildRequires:  pkgconfig(gtk+-3.0)
 BuildRequires:  desktop-file-utils
@@ -31,7 +29,6 @@ life-cycle status and known vulnerabilities of each installed version.
 
 %build
 cargo build --release --locked --package %{name}
-scripts/third-party-licenses.sh target/THIRD-PARTY-LICENSES.txt
 
 %install
 install -Dpm 0755 target/release/%{name} -t %{buildroot}%{_bindir}
@@ -44,7 +41,7 @@ done
 desktop-file-validate %{buildroot}%{_datadir}/applications/dev.almeidx.versi.desktop
 
 %files
-%license LICENSE target/THIRD-PARTY-LICENSES.txt
+%license LICENSE
 %doc README.md
 %{_bindir}/%{name}
 %{_datadir}/applications/dev.almeidx.versi.desktop
