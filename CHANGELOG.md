@@ -3,6 +3,10 @@
 All notable changes to this project will be documented in this file.
 
 
+## [1.0.3] - 2026-12-15
+
+- build: add the Lucide icon license and ship LICENSE in the macOS bundles (#220)
+
 ## [1.0.2] - 2026-12-14
 
 - feat: redraw the app icon and install it as a scalable SVG
