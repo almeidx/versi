@@ -2,7 +2,11 @@
 
 A native desktop app for managing Node.js versions. It drives a version manager already on your system: `fnm`, `nvm`, or `pnpm` 11 or later.
 
-![Versi screenshot](assets/screenshot.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/screenshot-light.png">
+  <img src="assets/screenshot-light.png" alt="Versi listing the installed Node.js versions by release line" width="900">
+</picture>
 
 ## Features
 
