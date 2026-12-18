@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 
 
+## [1.0.4] - 2026-12-18
+
+- build: build the Arch, RPM and Debian packages from one binary (#224)
+- deps: Lock file maintenance (#223)
+- deps: Update patch/minor dependencies (#222)
+- docs: show light and dark screenshots in the README
+
 ## [1.0.3] - 2026-12-15
 
 - build: add the Lucide icon license and ship LICENSE in the macOS bundles (#220)
