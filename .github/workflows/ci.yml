@@ -80,3 +80,13 @@ jobs:
       - name: Build
         if: runner.os == 'macOS'
         run: cargo build --release --target ${{ matrix.target }}
+
+  result:
+    name: CI
+    if: ${{ always() }}
+    needs: [packages, lint, build-and-test]
+    runs-on: ubuntu-slim
+    steps:
+      - name: Fail unless every job passed
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: exit 1
