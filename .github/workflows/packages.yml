@@ -10,65 +10,47 @@ on:
 permissions:
   contents: read
 jobs:
-  arch:
-    name: Arch Linux
-    runs-on: ubuntu-latest
-    container: archlinux:base-devel
+  linux:
+    name: Linux
+    # One binary for the Arch, RPM and Debian packages, so it is built against the oldest glibc they
+    # support: RHEL 10 and Ubuntu 24.04 ship 2.39.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
 
-      # makepkg refuses to run as root; --syncdeps installs depends/makedepends from the PKGBUILD.
-      - name: Prepare build user
+      - name: Install dependencies
         run: |
-          pacman -Syu --noconfirm
-          useradd --create-home builder
-          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
-          chown -R builder: .
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev desktop-file-utils
 
-      - name: Build package
-        working-directory: packaging
-        run: sudo -u builder makepkg --syncdeps --noconfirm
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Collect package
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-packages
+          cache-on-failure: true
+
+      - run: scripts/install-nfpm.sh
+
+      - name: Build packages
+        run: scripts/package.sh
+
+      # packaging/nfpm.yaml declares this glibc as a dependency.
+      - name: Check the glibc the binary needs
         run: |
-          mkdir -p dist
-          cp packaging/versi-*.pkg.tar.zst dist/
-          ls -la dist
+          glibc="$(grep -ao 'GLIBC_2\.[0-9]*' target/release/versi | sed 's/GLIBC_//' | sort -uV | tail -1)"
+          echo "The binary needs glibc $glibc"
+          [ "$(printf '%s\n' "$glibc" 2.39 | sort -V | tail -1)" = 2.39 ]
+
+      - name: Validate the desktop entry
+        run: desktop-file-validate data/dev.almeidx.versi.desktop
 
       - uses: actions/upload-artifact@v7
         with:
-          name: versi-arch
-          path: dist/*
-          if-no-files-found: error
-
-  fedora:
-    name: Fedora
-    runs-on: ubuntu-latest
-    container: fedora:latest
-    steps:
-      - name: Install rpm-build
-        run: dnf -y install rpm-build 'dnf-command(builddep)'
-
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-
-      - name: Install build dependencies
-        run: dnf -y builddep packaging/versi.spec
-
-      - name: Build package
-        run: rpmbuild -bb --build-in-place --define "_topdir $PWD/rpmbuild" packaging/versi.spec
-
-      - name: Collect package
-        run: |
-          mkdir -p dist
-          cp rpmbuild/RPMS/*/versi-*.rpm dist/
-          ls -la dist
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: versi-fedora
+          name: versi-linux
           path: dist/*
           if-no-files-found: error

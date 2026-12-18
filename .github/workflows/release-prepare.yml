@@ -132,7 +132,7 @@ jobs:
           BRANCH: ${{ steps.bump.outputs.branch }}
         run: |
           git checkout -B "$BRANCH"
-          git add Cargo.toml Cargo.lock packaging/PKGBUILD packaging/versi.spec CHANGELOG.md
+          git add Cargo.toml Cargo.lock CHANGELOG.md
           git commit -m "chore: release $TAG"
           git push --force-with-lease origin "$BRANCH"
 
@@ -159,10 +159,10 @@ jobs:
           This PR prepares the release of version $VERSION.
 
           ### Changes
-          - Updated Cargo.toml, Cargo.lock, packaging/PKGBUILD and packaging/versi.spec to $VERSION
+          - Updated Cargo.toml and Cargo.lock to $VERSION
           - Updated CHANGELOG.md with changes since the previous tag
 
           ### After Merge
-          When this PR is merged, the release workflow will build the Arch Linux and Fedora packages and the macOS app, tag the merge commit, and create the GitHub Release." \
+          When this PR is merged, the release workflow will build the Arch Linux, RPM and Debian packages and the macOS app, tag the merge commit, and create the GitHub Release." \
             --label release \
             --base main

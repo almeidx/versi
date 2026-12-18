@@ -129,10 +129,11 @@ jobs:
           RPM_VERSION="${VERSION/-/\~}"
           shopt -s nullglob
           arch=(release-assets/versi-"$PKGVER"-*-x86_64.pkg.tar.zst)
-          fedora=(release-assets/versi-"$RPM_VERSION"-*.x86_64.rpm)
+          rpm=(release-assets/versi-"$RPM_VERSION"-*.x86_64.rpm)
+          deb=(release-assets/versi_"$RPM_VERSION"-*_amd64.deb)
           macos=(release-assets/versi-"$VERSION"-macos-{arm64,x64}.zip)
-          if [ "${#arch[@]}" -ne 1 ] || [ "${#fedora[@]}" -ne 1 ] || [ "${#macos[@]}" -ne 2 ]; then
-            echo "Expected one Arch package for $PKGVER, one Fedora package for $RPM_VERSION and two macOS archives"
+          if [ "${#arch[@]}" -ne 1 ] || [ "${#rpm[@]}" -ne 1 ] || [ "${#deb[@]}" -ne 1 ] || [ "${#macos[@]}" -ne 2 ]; then
+            echo "Expected one Arch package for $PKGVER, one RPM and one Debian package for $RPM_VERSION, and two macOS archives"
             exit 1
           fi
 
@@ -177,6 +178,7 @@ jobs:
           packages: |
             release-assets/*.pkg.tar.zst
             release-assets/*.rpm
+            release-assets/*.deb
           bucket: pkgs
           endpoint: ${{ secrets.R2_ENDPOINT }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}

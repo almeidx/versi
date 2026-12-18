@@ -28,12 +28,14 @@ are easy to break across crates.
   `theme.rs`. `plan.rs` holds the pure logic behind the quick actions and
   `shortcuts.rs` the keyboard shortcuts, for both the key handler and the
   shortcut list.
-- `packaging/` holds the Arch Linux and Fedora packages, which install the
-  desktop entry and icons under `data/`. Linux releases are only these packages,
-  signed and published to the pacman and dnf repository at `pkgs.almeidx.dev`,
-  so the in-app updater applies updates on macOS alone. The version lives in
-  `Cargo.toml`, `packaging/PKGBUILD` and `packaging/versi.spec`;
-  `.github/scripts/bump-version.sh` changes all three.
+- `packaging/nfpm.yaml` describes the Arch Linux, RPM and Debian packages, which
+  `scripts/package.sh` builds around one release binary; they install the
+  desktop entry and icons under `data/`. CI builds that binary on Ubuntu 24.04,
+  so it runs on every distribution with glibc 2.39 or newer. Linux releases are
+  only these packages, signed and published to the pacman, dnf and apt
+  repositories at `pkgs.almeidx.dev`, so the in-app updater applies updates on
+  macOS alone. The version lives in `Cargo.toml`;
+  `.github/scripts/bump-version.sh` changes it.
 
 When adding a backend, implement the backend traits and add it to `BackendKind`
 (`ALL` and `provider()`); everything that enumerates or looks up backends goes
