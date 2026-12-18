@@ -1,20 +1,16 @@
 #!/usr/bin/env bash
-# Bumps the release version in Cargo.toml, packaging/PKGBUILD and packaging/versi.spec,
-# then prints the new version.
+# Bumps the release version in Cargo.toml, then prints the new version.
 #
 # Usage: bump-version.sh <patch|minor|major|prerelease|preminor|premajor> [alpha|beta|rc]
 #
-# The semver in Cargo.toml is the source of truth. A prerelease such as 0.2.0-rc.1 becomes
-# pkgver 0.2.0rc.1 (pacman forbids '-'; a letter right after the number sorts before 0.2.0) and
-# RPM Version 0.2.0~rc.1 ('~' sorts before 0.2.0).
+# The semver in Cargo.toml is the source of truth; scripts/package.sh spells it for each package
+# format.
 set -euo pipefail
 
 bump="${1:?usage: bump-version.sh <patch|minor|major|prerelease|preminor|premajor> [alpha|beta|rc]}"
 prerelease_tag="${2:-alpha}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cargo="$root/Cargo.toml"
-pkgbuild="$root/packaging/PKGBUILD"
-spec="$root/packaging/versi.spec"
 
 semver='^([0-9]+)\.([0-9]+)\.([0-9]+)(-(alpha|beta|rc)\.([0-9]+))?$'
 
@@ -97,9 +93,6 @@ case "$bump" in
     ;;
 esac
 
-pkgver="${version/-/}"
-rpm_version="${version/-/\~}"
-
 # Replaces the single line matching an ERE; fails if the line is missing or ambiguous.
 replace_line() {
   local file="$1" pattern="$2" replacement="$3" tmp
@@ -118,27 +111,5 @@ replace_line() {
 }
 
 replace_line "$cargo" '^version = ' "version = \"$version\""
-replace_line "$pkgbuild" '^pkgver=' "pkgver=$pkgver"
-replace_line "$pkgbuild" '^pkgrel=' 'pkgrel=1'
-replace_line "$spec" '^Version:' "Version:        $rpm_version"
-replace_line "$spec" '^Release:' 'Release:        1%{?dist}'
-
-# Prepend a %changelog entry, reusing the packager of the latest entry.
-packager="$(awk '
-  found && /^\* / { sub(/^\* [A-Za-z]+ [A-Za-z]+ [0-9]+ [0-9]+ /, ""); sub(/ - [^ ]+$/, ""); print; exit }
-  /^%changelog$/ { found = 1 }
-' "$spec")"
-if [ -z "$packager" ]; then
-  echo "Could not find a %changelog entry in $spec" >&2
-  exit 1
-fi
-entry="* $(LC_ALL=C date -u '+%a %b %d %Y') $packager - $rpm_version-1"
-tmp="$(mktemp)"
-awk -v entry="$entry" -v version="$version" '
-  { print }
-  /^%changelog$/ { print entry; print "- Update to " version; print "" }
-' "$spec" > "$tmp"
-cat "$tmp" > "$spec"
-rm -f "$tmp"
 
 echo "$version"

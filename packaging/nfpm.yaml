@@ -1,0 +1,49 @@
+# Linux packages (archlinux for Arch, rpm for RHEL, deb for Debian and Ubuntu), all around one
+# binary. Built by scripts/package.sh, which builds target/release/versi first and sets
+# PACKAGE_VERSION to the release version spelled for each package format.
+name: versi
+arch: amd64
+platform: linux
+version: ${PACKAGE_VERSION}
+version_schema: none
+release: 1
+section: utils
+maintainer: almeidx <github@almeidx.dev>
+description: Native desktop app for managing Node.js versions
+homepage: https://github.com/almeidx/versi
+license: GPL-3.0-only
+
+contents:
+  - src: target/release/versi
+    dst: /usr/bin/versi
+    file_info:
+      mode: 0755
+  - src: data/dev.almeidx.versi.desktop
+    dst: /usr/share/applications/dev.almeidx.versi.desktop
+  - src: data/icons/hicolor/
+    dst: /usr/share/icons/hicolor/
+    type: tree
+  - src: LICENSE
+    dst: /usr/share/licenses/versi/LICENSE
+
+# The glibc floor is the one .github/workflows/packages.yml holds the binary to, so dnf and apt
+# refuse the package where it could not start. The appindicator library is loaded at run time, for
+# the tray icon; on RHEL it comes from EPEL.
+overrides:
+  rpm:
+    depends:
+      - glibc >= 2.39
+      - gtk3
+      - libayatana-appindicator-gtk3
+      - hicolor-icon-theme
+  deb:
+    depends:
+      - libc6 (>= 2.39)
+      - libgtk-3-0t64
+      - libayatana-appindicator3-1
+      - hicolor-icon-theme
+  archlinux:
+    depends:
+      - gtk3
+      - libayatana-appindicator
+      - hicolor-icon-theme

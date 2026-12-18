@@ -21,11 +21,5 @@ target
 
 .DS_Store
 
-# makepkg
-/packaging/src/
-/packaging/pkg/
-/packaging/*.pkg.tar.*
-# rpmbuild --build-in-place
-/rpmbuild/
-/debug*.list
-/elfbins.list
+# scripts/package.sh
+/dist/

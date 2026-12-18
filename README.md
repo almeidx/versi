@@ -22,7 +22,8 @@ With pnpm, installing another Node.js version replaces the current one: pnpm kee
 
 ## Install
 
-On Arch Linux and Fedora, Versi comes from a package repository and updates with the rest of the system.
+On Arch Linux, RHEL 10, Debian 13 and Ubuntu 24.04 or newer, Versi comes from a package repository and updates with
+the rest of the system.
 
 ```sh
 # Arch
@@ -33,20 +34,28 @@ sudo pacman -Sy versi
 ```
 
 ```sh
-# Fedora
-sudo tee /etc/yum.repos.d/almeidx.repo << 'EOF'
-[almeidx]
+# RHEL 10, AlmaLinux 10, Rocky Linux 10, with EPEL enabled
+sudo tee /etc/yum.repos.d/almeidx-rpm.repo << 'EOF'
+[almeidx-rpm]
 name=almeidx
-baseurl=https://pkgs.almeidx.dev/fedora/$releasever/$basearch
+baseurl=https://pkgs.almeidx.dev/rpm/$basearch
 gpgcheck=1
 repo_gpgcheck=1
 gpgkey=https://pkgs.almeidx.dev/key.asc
-skip_if_unavailable=1
 EOF
 sudo dnf install versi
 ```
 
-The Fedora package is built for the current Fedora release only.
+```sh
+# Debian 13, Ubuntu 24.04
+sudo install -d /etc/apt/keyrings
+sudo curl -fsSL https://pkgs.almeidx.dev/key.asc -o /etc/apt/keyrings/almeidx.asc
+echo "deb [signed-by=/etc/apt/keyrings/almeidx.asc] https://pkgs.almeidx.dev/apt stable main" |
+  sudo tee /etc/apt/sources.list.d/almeidx.list
+sudo apt update && sudo apt install versi
+```
+
+Arch is the main target; the other packages hold the same binary and get less testing.
 
 On macOS, download `versi-*-macos-arm64.zip` (Apple Silicon) or `versi-*-macos-x64.zip` (Intel) from
 [Releases](https://github.com/almeidx/versi/releases), unzip it and run `./install.sh`. It moves `Versi.app` to
@@ -59,17 +68,10 @@ On first launch Versi detects your version manager and walks you through setup. 
 Requires a stable [Rust](https://rustup.rs/) toolchain and, on Linux, GTK 3 and libayatana-appindicator.
 
 ```sh
-# Arch
-cd packaging && makepkg -sif
-
-# Fedora
-sudo dnf install rpm-build
-sudo dnf builddep packaging/versi.spec
-rpmbuild -bb --build-in-place --define "_topdir $PWD/rpmbuild" packaging/versi.spec
-sudo dnf install ./rpmbuild/RPMS/*/versi-*.rpm
-
-# macOS
 cargo build -p versi --release # target/release/versi
+
+# Linux: the pacman, dnf and apt packages in dist/, with nfpm (https://nfpm.goreleaser.com) installed
+scripts/package.sh
 ```
 
 ## Development
