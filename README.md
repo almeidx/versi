@@ -35,8 +35,8 @@ sudo pacman -Sy versi
 
 ```sh
 # RHEL 10, AlmaLinux 10, Rocky Linux 10, with EPEL enabled
-sudo tee /etc/yum.repos.d/almeidx-rpm.repo << 'EOF'
-[almeidx-rpm]
+sudo tee /etc/yum.repos.d/almeidx.repo << 'EOF'
+[almeidx]
 name=almeidx
 baseurl=https://pkgs.almeidx.dev/rpm/$basearch
 gpgcheck=1
