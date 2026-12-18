@@ -80,3 +80,16 @@ jobs:
       - name: Build
         if: runner.os == 'macOS'
         run: cargo build --release --target ${{ matrix.target }}
+
+  # The one check branch protection requires. List every job in `needs`: one left out can fail
+  # without blocking a merge.
+  result:
+    name: CI
+    # Without always(), a failed dependency skips this job, and a skipped required check passes.
+    if: ${{ always() }}
+    needs: [packages, lint, build-and-test]
+    runs-on: ubuntu-slim
+    steps:
+      - name: Fail unless every job passed
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: exit 1
