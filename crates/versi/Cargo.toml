@@ -17,7 +17,7 @@ versi-shell = { path = "../versi-shell" }
 
 iced = { version = "0.14.0", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "linux-theme-detection", "x11", "wayland", "tokio", "image", "svg"] }
 
-tray-icon = { version = "0.28.0", default-features = false, features = ["libappindicator"] }
+tray-icon = { version = "0.29.0", default-features = false, features = ["libappindicator"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 reqwest.workspace = true
@@ -33,7 +33,7 @@ thiserror.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19.0"
-zbus = { version = "6.6.0", default-features = false, features = ["default-rt"] }
+zbus = { version = "6.8.0", default-features = false, features = ["default-rt"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
