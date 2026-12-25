@@ -16,10 +16,10 @@ edition = "2024"
 license = "GPL-3.0-only"
 
 [workspace.dependencies]
-tokio = { version = "1.54.2", default-features = false, features = ["rt-multi-thread", "macros", "process", "io-util", "fs", "time", "sync"] }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+tokio = { version = "1.55.0", default-features = false, features = ["rt-multi-thread", "macros", "process", "io-util", "fs", "time", "sync"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = "1.0.157"
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 chrono = { version = "0.4.46", default-features = false, features = ["std", "now", "serde"] }
 dirs = "7.0.0"
 which = "8.0.7"
@@ -28,10 +28,10 @@ open = "5.4.5"
 async-trait = "0.1.92"
 log = "0.4.35"
 simplelog = { version = "0.12.2", default-features = false, features = ["termcolor"] }
-zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 tempfile = "3.27.0"
 futures-util = "0.3.34"
-sha2 = "0.11.2"
+sha2 = "0.11.3"
 semver = "1.0.28"
 base64 = "0.23.1"
 
