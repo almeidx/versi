@@ -12,6 +12,7 @@ use crate::tray::TrayMessage;
 pub enum Message {
     /// Whether there is a tray host to show the icon; `startup` when the app is starting.
     TrayHostChecked {
+        request_seq: u64,
         available: bool,
         startup: bool,
     },

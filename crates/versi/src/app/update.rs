@@ -26,9 +26,11 @@ impl Versi {
         }
 
         match message {
-            Message::TrayHostChecked { available, startup } => {
-                self.handle_tray_host_checked(available, startup)
-            }
+            Message::TrayHostChecked {
+                request_seq,
+                available,
+                startup,
+            } => self.handle_tray_host_checked(request_seq, available, startup),
             Message::Initialized(result) => self.handle_initialized(*result),
 
             Message::EnvironmentLoaded {
