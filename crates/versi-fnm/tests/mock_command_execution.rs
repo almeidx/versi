@@ -1,7 +1,6 @@
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use tempfile::{TempDir, tempdir};
 use tokio::sync::mpsc;
@@ -51,19 +50,18 @@ OUT
 esac
 "#;
 
+/// Leaves the writing to `install`: a file this process has open for writing
+/// is inherited by the commands other tests start meanwhile, and cannot be
+/// executed until they let go of it ("Text file busy").
 fn write_executable(path: &Path, content: &str) {
-    let mut file = fs::File::create(path).expect("create mock executable");
-    file.write_all(content.as_bytes())
-        .expect("write mock executable");
-    file.sync_all().expect("sync mock executable");
-    drop(file);
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-        .expect("set mock executable permissions");
-    // Sync the parent directory so the file entry and metadata are fully
-    // visible to subsequent exec calls, avoiding ETXTBSY on CI.
-    if let Some(dir) = path.parent().and_then(|parent| fs::File::open(parent).ok()) {
-        let _ = dir.sync_all();
-    }
+    let source = path.with_extension("sh");
+    fs::write(&source, content).expect("write mock script");
+    let status = Command::new("install")
+        .args(["-m", "755"])
+        .args([source.as_path(), path])
+        .status()
+        .expect("run install");
+    assert!(status.success(), "install mock executable: {status}");
 }
 
 /// A backend driving the mock `fnm`, plus the log its commands append to.

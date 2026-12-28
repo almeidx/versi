@@ -1,6 +1,6 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use tempfile::{TempDir, tempdir};
 use tokio::sync::mpsc;
@@ -52,11 +52,24 @@ OUT
 esac
 "#;
 
+/// Leaves the writing to `install`: a file this process has open for writing
+/// is inherited by the commands other tests start meanwhile, and cannot be
+/// executed until they let go of it ("Text file busy").
+fn write_executable(path: &Path, content: &str) {
+    let source = path.with_extension("sh");
+    fs::write(&source, content).expect("write mock script");
+    let status = Command::new("install")
+        .args(["-m", "755"])
+        .args([source.as_path(), path])
+        .status()
+        .expect("run install");
+    assert!(status.success(), "install mock executable: {status}");
+}
+
 fn mock_backend() -> (TempDir, PnpmBackend, PathBuf) {
     let home = tempdir().expect("create mock pnpm home");
     let path = home.path().join("pnpm");
-    fs::write(&path, MOCK_PNPM).expect("write mock pnpm");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make mock executable");
+    write_executable(&path, MOCK_PNPM);
 
     let backend = PnpmBackend {
         path,
