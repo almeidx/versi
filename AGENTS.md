@@ -12,9 +12,9 @@ are easy to break across crates.
 ## Workspace boundaries
 
 - `crates/versi-backend` defines `BackendProvider`, `VersionManager`, the shared
-  backend types (versions, shells, shell-init flags), and the process and
-  installer helpers backends share. GUI and shell code must depend on these
-  abstractions, not a concrete backend crate.
+  backend types (versions, shells, shell-init flags), and the process,
+  environment and installer helpers backends share. GUI and shell code must
+  depend on these abstractions, not a concrete backend crate.
 - `crates/versi-{fnm,nvm,pnpm}` contain backend-specific detection, commands,
   parsing, and shell integration.
 - `crates/versi-shell` owns shell detection, configuration, and verification.
