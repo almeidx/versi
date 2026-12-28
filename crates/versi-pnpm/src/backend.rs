@@ -14,7 +14,7 @@ use versi_backend::{
     VersionManager, command_output_to_result,
 };
 
-use crate::detection::{find_pnpm, pnpm_home};
+use crate::detection::{pnpm_binaries, pnpm_home};
 use crate::remote::fetch_remote_versions;
 
 /// A pnpm installation whose global packages live in `home`.
@@ -27,12 +27,12 @@ pub struct PnpmBackend {
 }
 
 impl PnpmBackend {
-    #[must_use]
-    pub fn detect() -> Option<Self> {
-        let home = pnpm_home();
-        Some(Self {
-            path: find_pnpm(home.as_deref())?,
-            home: home.unwrap_or_default(),
+    /// Every pnpm found, the one on `PATH` first.
+    pub fn find_all() -> impl Iterator<Item = Self> {
+        let home = pnpm_home().unwrap_or_default();
+        pnpm_binaries(&home).map(move |path| Self {
+            path,
+            home: home.clone(),
         })
     }
 
