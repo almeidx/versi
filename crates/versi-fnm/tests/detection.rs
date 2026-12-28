@@ -23,7 +23,9 @@ fn assert_first_is_found(test: &str, dirs: &[&str], env: &[(&str, &str)]) {
         .output()
         .expect("run detection");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{dirs:?}: {stdout}");
+    // A name that matches no test succeeds too.
+    let passed = output.status.success() && stdout.contains("1 passed");
+    assert!(passed, "{dirs:?}: {stdout}");
 }
 
 /// In the copy of this process, checks what is found; returns whether this is the copy.

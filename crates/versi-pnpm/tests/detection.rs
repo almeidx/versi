@@ -24,7 +24,9 @@ fn is_run_with_env() -> bool {
 
 fn assert_passed(output: &Output) {
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{stdout}");
+    // A name that matches no test succeeds too.
+    let passed = output.status.success() && stdout.contains("1 passed");
+    assert!(passed, "{stdout}");
 }
 
 #[tokio::test]
