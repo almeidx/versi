@@ -4,7 +4,7 @@ use async_trait::async_trait;
 
 use versi_backend::{BackendError, BackendProvider, DetectedBackend, VersionManager};
 
-use crate::backend::NvmBackend;
+use crate::backend::{NvmBackend, NvmDirs};
 
 pub struct NvmProvider;
 
@@ -39,7 +39,7 @@ impl BackendProvider for NvmProvider {
     /// spelled out.
     fn default_manager(&self) -> Arc<dyn VersionManager> {
         Arc::new(NvmBackend {
-            nvm_dir: dirs::home_dir().unwrap_or_default().join(".nvm"),
+            nvm_dir: NvmDirs::from_env().install_dir().unwrap_or_default(),
         })
     }
 
