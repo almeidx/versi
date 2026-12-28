@@ -121,6 +121,16 @@ mod tests {
     }
 
     #[test]
+    fn launching_with_the_tray_off_does_not_look_for_a_host() {
+        let mut app = test_app();
+        app.settings.tray_behavior = TrayBehavior::Disabled;
+
+        let _ = app.start_tray(true);
+
+        assert!(!app.tray_host_check.is_loading());
+    }
+
+    #[test]
     fn the_startup_answer_is_ignored_once_the_tray_was_turned_off_and_on() {
         let mut app = looking_for_host(true);
         let _ = app.update(Message::TrayBehaviorChanged(TrayBehavior::Disabled));
@@ -152,6 +162,18 @@ mod tests {
 
         answer(&mut app, false, false);
 
+        assert!(app.main_state().notices.is_empty());
+    }
+
+    #[test]
+    fn switching_between_the_settings_with_a_tray_keeps_the_startup_look_up() {
+        let mut app = looking_for_host(true);
+        let _ = app.update(Message::TrayBehaviorChanged(TrayBehavior::WhenWindowOpen));
+        assert!(app.tray_host_check.is_loading());
+
+        answer(&mut app, false, true);
+
+        assert!(!app.tray_host_check.is_loading());
         assert!(app.main_state().notices.is_empty());
     }
 
