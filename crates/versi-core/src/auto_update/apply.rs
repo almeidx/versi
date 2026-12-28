@@ -1,6 +1,6 @@
 use std::path::Path;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 use log::info;
 
 use super::AutoUpdateError;
@@ -9,7 +9,6 @@ use super::AutoUpdateError;
 pub(super) fn apply_update(extract_dir: &Path) -> Result<(), AutoUpdateError> {
     let new_app = find_app_bundle(extract_dir)?;
     let current_bundle = current_app_bundle()?;
-    let old_bundle = current_bundle.with_extension("app.old");
 
     info!(
         "Replacing {} with {}",
@@ -17,28 +16,7 @@ pub(super) fn apply_update(extract_dir: &Path) -> Result<(), AutoUpdateError> {
         new_app.display()
     );
 
-    if old_bundle.exists() {
-        std::fs::remove_dir_all(&old_bundle).map_err(|error| {
-            AutoUpdateError::io_with_path("failed to remove old backup", &old_bundle, &error)
-        })?;
-    }
-
-    std::fs::rename(&current_bundle, &old_bundle).map_err(|error| {
-        AutoUpdateError::io_with_path(
-            "failed to move current app bundle aside",
-            &current_bundle,
-            &error,
-        )
-    })?;
-
-    match move_dir(&new_app, &current_bundle) {
-        Ok(()) => {}
-        Err(e) => {
-            log::warn!("Apply failed, restoring backup: {e}");
-            let _ = std::fs::rename(&old_bundle, &current_bundle);
-            return Err(e);
-        }
-    }
+    BundleSwap::new(&current_bundle).replace_with(&new_app)?;
 
     let _ = std::process::Command::new("xattr")
         .args(["-cr", &current_bundle.to_string_lossy()])
@@ -81,20 +59,111 @@ pub(super) fn current_app_bundle() -> Result<std::path::PathBuf, AutoUpdateError
     }
 }
 
-#[cfg(target_os = "macos")]
-fn move_dir(src: &Path, dest: &Path) -> Result<(), AutoUpdateError> {
-    if std::fs::rename(src, dest).is_ok() {
-        return Ok(());
-    }
-
-    copy_dir_recursive(src, dest)?;
-    std::fs::remove_dir_all(src).map_err(|error| {
-        AutoUpdateError::io_with_path("failed to clean up source directory", src, &error)
-    })?;
-    Ok(())
+/// The places a bundle can be in during an update. They are siblings, so moving between them is
+/// a rename and an update never leaves a partial bundle at `installed`. Versi 1.0.4 and older
+/// copied straight to it; a partial bundle they left there cannot be told from a complete one.
+#[cfg(any(target_os = "macos", test))]
+struct BundleSwap {
+    installed: std::path::PathBuf,
+    /// The new bundle, possibly only partly copied.
+    staged: std::path::PathBuf,
+    /// The replaced bundle: the one to go back to for as long as `installed` is absent.
+    old: std::path::PathBuf,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
+impl BundleSwap {
+    fn new(installed: &Path) -> Self {
+        Self {
+            installed: installed.to_path_buf(),
+            staged: installed.with_extension("app.new"),
+            old: installed.with_extension("app.old"),
+        }
+    }
+
+    /// On failure the previous bundle is in place again, or still at `old` if it cannot be moved.
+    fn replace_with(&self, new_app: &Path) -> Result<(), AutoUpdateError> {
+        self.settle()?;
+        // Staging creates missing folders, so an app that was moved away has to be noticed first.
+        std::fs::metadata(&self.installed).map_err(|error| self.move_aside_error(&error))?;
+        self.stage(new_app)
+            .and_then(|()| self.swap())
+            .inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&self.staged);
+            })
+    }
+
+    /// Finish or undo an interrupted update, leaving only the installed bundle.
+    fn settle(&self) -> Result<(), AutoUpdateError> {
+        if self.installed.exists() {
+            remove_leftover(&self.old)?;
+        } else if self.old.exists() {
+            self.restore()?;
+        }
+        remove_leftover(&self.staged)
+    }
+
+    /// The download may be on another volume, where a rename cannot reach.
+    fn stage(&self, new_app: &Path) -> Result<(), AutoUpdateError> {
+        if std::fs::rename(new_app, &self.staged).is_ok() {
+            return Ok(());
+        }
+        copy_dir_recursive(new_app, &self.staged)
+    }
+
+    fn swap(&self) -> Result<(), AutoUpdateError> {
+        std::fs::rename(&self.installed, &self.old)
+            .map_err(|error| self.move_aside_error(&error))?;
+
+        std::fs::rename(&self.staged, &self.installed).or_else(|error| {
+            log::warn!("Failed to move the new app bundle into place, restoring the old: {error}");
+            let context = "failed to move new app bundle into place";
+            self.restore().map_err(|restore_error| {
+                AutoUpdateError::io(
+                    context,
+                    std::io::Error::new(error.kind(), format!("{error}; {restore_error}")),
+                )
+            })?;
+            Err(AutoUpdateError::io_with_path(
+                context,
+                &self.installed,
+                &error,
+            ))
+        })
+    }
+
+    fn move_aside_error(&self, error: &std::io::Error) -> AutoUpdateError {
+        AutoUpdateError::io_with_path(
+            "failed to move current app bundle aside",
+            &self.installed,
+            error,
+        )
+    }
+
+    fn restore(&self) -> Result<(), AutoUpdateError> {
+        std::fs::rename(&self.old, &self.installed).map_err(|error| {
+            AutoUpdateError::io_with_path("failed to restore app bundle", &self.old, &error)
+        })
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn remove_leftover(bundle: &Path) -> Result<(), AutoUpdateError> {
+    match std::fs::remove_dir_all(bundle) {
+        Ok(()) => {
+            info!("Removed leftover app bundle: {}", bundle.display());
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(AutoUpdateError::io_with_path(
+            "failed to remove leftover app bundle",
+            bundle,
+            &error,
+        )),
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), AutoUpdateError> {
     std::fs::create_dir_all(dest).map_err(|error| {
         AutoUpdateError::io_with_path("failed to create directory", dest, &error)
@@ -163,17 +232,15 @@ pub fn restart_app() -> Result<(), AutoUpdateError> {
     Ok(())
 }
 
-/// Remove what an earlier update left behind: the replaced macOS bundle and the temporary
-/// directories under `cache_dir`.
+/// Remove what an earlier update left behind: the replaced and staged macOS bundles and the
+/// temporary directories under `cache_dir`.
 pub fn cleanup_leftovers(cache_dir: &Path) {
     #[cfg(target_os = "macos")]
     {
-        if let Ok(bundle) = current_app_bundle() {
-            let old = bundle.with_extension("app.old");
-            if old.exists() {
-                info!("Cleaning up old app bundle: {}", old.display());
-                let _ = std::fs::remove_dir_all(&old);
-            }
+        if let Ok(bundle) = current_app_bundle()
+            && let Err(error) = BundleSwap::new(&bundle).settle()
+        {
+            log::warn!("Failed to clean up after an app update: {error}");
         }
     }
 
@@ -189,5 +256,147 @@ pub fn cleanup_leftovers(cache_dir: &Path) {
                 let _ = std::fs::remove_dir_all(&path);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::PathBuf;
+
+    use super::*;
+
+    const EXECUTABLE: &str = "Contents/MacOS/versi";
+    const INFO: &str = "Contents/Info.plist";
+
+    struct Fixture {
+        temp: tempfile::TempDir,
+        swap: BundleSwap,
+        new_app: PathBuf,
+    }
+
+    impl Fixture {
+        /// "old" is installed and "new" is unpacked, ready to replace it.
+        fn new() -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let swap = BundleSwap::new(&temp.path().join("Applications/Versi.app"));
+            let new_app = temp.path().join("extracted/Versi.app");
+            write_bundle(&swap.installed, "old");
+            write_bundle(&new_app, "new");
+            Self {
+                temp,
+                swap,
+                new_app,
+            }
+        }
+
+        /// Replace the bundle where the new one cannot be renamed, as from another volume.
+        fn replace_by_copying(&self) -> Result<(), AutoUpdateError> {
+            let extracted = self.new_app.parent().unwrap();
+            fs::set_permissions(extracted, Permissions::from_mode(0o555)).unwrap();
+            let result = self.swap.replace_with(&self.new_app);
+            fs::set_permissions(extracted, Permissions::from_mode(0o755)).unwrap();
+            assert!(self.new_app.exists(), "the bundle was renamed, not copied");
+            result
+        }
+
+        #[track_caller]
+        fn assert_only_installed(&self, version: &str) {
+            let bundles: Vec<_> = fs::read_dir(self.temp.path().join("Applications"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(bundles, ["Versi.app"]);
+            for file in [EXECUTABLE, INFO] {
+                let content = fs::read_to_string(self.swap.installed.join(file));
+                assert_eq!(content.ok().as_deref(), Some(version), "{file}");
+            }
+            let executable = fs::metadata(self.swap.installed.join(EXECUTABLE)).unwrap();
+            assert_eq!(executable.permissions().mode() & 0o777, 0o755);
+        }
+    }
+
+    fn write_bundle(bundle: &Path, version: &str) {
+        fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+        fs::write(bundle.join(INFO), version).unwrap();
+        fs::write(bundle.join(EXECUTABLE), version).unwrap();
+        fs::set_permissions(bundle.join(EXECUTABLE), Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn write_partial_bundle(bundle: &Path) {
+        fs::create_dir_all(bundle.join("Contents")).unwrap();
+        fs::write(bundle.join(INFO), "new").unwrap();
+    }
+
+    #[test]
+    fn an_update_leaves_only_the_new_bundle_after_the_next_start() {
+        let renamed = Fixture::new();
+        renamed.swap.replace_with(&renamed.new_app).unwrap();
+        renamed.swap.settle().unwrap();
+        renamed.assert_only_installed("new");
+
+        let copied = Fixture::new();
+        copied.replace_by_copying().unwrap();
+        copied.swap.settle().unwrap();
+        copied.assert_only_installed("new");
+    }
+
+    #[test]
+    fn a_failed_copy_keeps_the_installed_bundle() {
+        let fixture = Fixture::new();
+        symlink("missing", fixture.new_app.join("Contents/broken")).unwrap();
+
+        assert!(fixture.replace_by_copying().is_err());
+
+        fixture.assert_only_installed("old");
+    }
+
+    #[test]
+    fn a_failed_swap_puts_the_old_bundle_back() {
+        let fixture = Fixture::new();
+
+        // Nothing is staged, so only the second rename fails.
+        assert!(fixture.swap.swap().is_err());
+
+        fixture.assert_only_installed("old");
+    }
+
+    #[test]
+    fn a_retry_keeps_the_only_complete_bundle() {
+        let fixture = Fixture::new();
+        fs::rename(&fixture.swap.installed, &fixture.swap.old).unwrap();
+        symlink("missing", fixture.new_app.join("Contents/broken")).unwrap();
+
+        assert!(fixture.replace_by_copying().is_err());
+
+        fixture.assert_only_installed("old");
+    }
+
+    #[test]
+    fn an_update_of_an_app_that_was_moved_away_names_the_missing_app() {
+        let fixture = Fixture::new();
+        let applications = fixture.temp.path().join("Applications");
+        fs::rename(&applications, fixture.temp.path().join("Moved")).unwrap();
+
+        let error = fixture.swap.replace_with(&fixture.new_app).unwrap_err();
+
+        let missing = format!("{}: ", fixture.swap.installed.display());
+        assert!(error.to_string().contains(&missing), "{error}");
+        assert!(!applications.exists(), "the folder was recreated");
+    }
+
+    #[test]
+    fn an_interrupted_update_is_undone() {
+        let staging = Fixture::new();
+        write_partial_bundle(&staging.swap.staged);
+        staging.swap.settle().unwrap();
+        staging.assert_only_installed("old");
+
+        let between_renames = Fixture::new();
+        write_bundle(&between_renames.swap.staged, "new");
+        fs::rename(&between_renames.swap.installed, &between_renames.swap.old).unwrap();
+        between_renames.swap.settle().unwrap();
+        between_renames.assert_only_installed("old");
     }
 }
