@@ -1,14 +1,18 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+/// The fnm binary: the one on `PATH`, or else one where installers put it, as a
+/// desktop-launched process does not get the `PATH` entry from the shell config.
 pub(crate) fn find_fnm() -> Option<PathBuf> {
     which::which("fnm")
         .ok()
-        .or_else(|| common_fnm_paths().into_iter().find(|path| path.exists()))
+        .or_else(|| installed_fnm(&dirs::home_dir()?, xdg_data_home()))
 }
 
 pub(crate) fn find_fnm_dir() -> Option<PathBuf> {
     let env_dir = std::env::var("FNM_DIR").ok().map(PathBuf::from);
-    select_fnm_dir(env_dir, fnm_dir_candidates())
+    let candidates =
+        dirs::home_dir().map_or_else(Vec::new, |home| fnm_dirs(&home, xdg_data_home()));
+    select_fnm_dir(env_dir, candidates)
 }
 
 fn select_fnm_dir(env_dir: Option<PathBuf>, candidates: Vec<PathBuf>) -> Option<PathBuf> {
@@ -23,47 +27,66 @@ fn select_fnm_dir(env_dir: Option<PathBuf>, candidates: Vec<PathBuf>) -> Option<
         .or_else(|| candidates.into_iter().find(|candidate| candidate.exists()))
 }
 
-fn fnm_dir_candidates() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-
-    if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
-        paths.push(PathBuf::from(xdg_data).join("fnm"));
+/// Where fnm keeps its data unless `FNM_DIR` says otherwise. Its installer puts the binary into
+/// one of the same directories, except on macOS, where it uses Homebrew.
+fn fnm_dirs(home: &Path, xdg_data_home: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = xdg_data_home
+        .map(|data| data.join("fnm"))
+        .into_iter()
+        .collect();
+    dirs.push(home.join(".local/share/fnm"));
+    dirs.push(home.join(".fnm"));
+    if cfg!(target_os = "macos") {
+        dirs.push(home.join("Library/Application Support/fnm"));
     }
-
-    if let Some(home) = dirs::home_dir() {
-        paths.push(home.join(".local").join("share").join("fnm"));
-        paths.push(home.join(".fnm"));
-    }
-
-    if let Some(data_dir) = dirs::data_local_dir() {
-        paths.push(data_dir.join("fnm"));
-    }
-
-    paths
+    dirs
 }
 
-fn common_fnm_paths() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
+fn xdg_data_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|data| !data.is_empty())
+        .map(PathBuf::from)
+}
 
-    if let Some(home) = dirs::home_dir() {
-        paths.push(home.join(".fnm").join("fnm"));
-        paths.push(home.join(".local").join("bin").join("fnm"));
-        paths.push(home.join(".cargo").join("bin").join("fnm"));
-
-        if cfg!(target_os = "macos") {
-            paths.push(PathBuf::from("/opt/homebrew/bin/fnm"));
-        }
-
-        paths.push(PathBuf::from("/usr/local/bin/fnm"));
-        paths.push(PathBuf::from("/usr/bin/fnm"));
+fn installed_fnm(home: &Path, xdg_data_home: Option<PathBuf>) -> Option<PathBuf> {
+    let mut dirs = fnm_dirs(home, xdg_data_home);
+    dirs.push(home.join(".local/bin"));
+    dirs.push(home.join(".cargo/bin"));
+    if cfg!(target_os = "macos") {
+        dirs.push("/opt/homebrew/bin".into());
     }
+    dirs.push("/usr/local/bin".into());
+    dirs.push("/usr/bin".into());
 
-    paths
+    dirs.into_iter()
+        .map(|dir| dir.join("fnm"))
+        .find(|path| path.is_file())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::select_fnm_dir;
+    use super::{installed_fnm, select_fnm_dir};
+
+    #[test]
+    fn fnm_is_found_where_its_installer_puts_it() {
+        for (dir, xdg_data_home) in [
+            (".fnm", None),
+            (".local/share/fnm", None),
+            ("data/fnm", Some("data")),
+        ] {
+            let home = tempfile::tempdir().expect("create home");
+            let dir = home.path().join(dir);
+            std::fs::create_dir_all(&dir).expect("create install dir");
+            std::fs::write(dir.join("fnm"), "").expect("write binary");
+
+            let found = installed_fnm(
+                home.path(),
+                xdg_data_home.map(|data| home.path().join(data)),
+            );
+
+            assert_eq!(found, Some(dir.join("fnm")));
+        }
+    }
 
     #[test]
     fn select_fnm_dir_prefers_existing_env_dir() {
