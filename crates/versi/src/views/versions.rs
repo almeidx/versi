@@ -71,7 +71,7 @@ fn toolbar(state: &MainState) -> Element<'_, Message> {
     .width(Length::Fill)
     .style(theme::input);
 
-    let refresh = icon::refresh(15.0).rotation(state.refresh_rotation);
+    let refresh = icon::refresh(15.0).rotation(state.refresh_spinner.angle());
 
     let mut bar = row![container(search).width(300)]
         .spacing(8)

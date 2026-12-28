@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::f32::consts::TAU;
 
 use versi_backend::{InstalledVersion, NodeVersion};
 
@@ -34,6 +35,58 @@ impl EnvironmentState {
 
     pub fn is_expanded(&self, major: u32) -> bool {
         !self.collapsed.contains(&major)
+    }
+}
+
+/// The refresh icon, which spins while a refresh loads the installed versions.
+#[derive(Debug, Default)]
+pub enum RefreshSpinner {
+    #[default]
+    Stopped,
+    Spinning {
+        /// In radians, less than a full turn.
+        angle: f32,
+    },
+}
+
+impl RefreshSpinner {
+    /// How far the icon turns per animation frame.
+    const STEP: f32 = TAU / 40.0;
+
+    /// Sets the icon spinning. One that already is carries on from its angle, so it does not
+    /// jump.
+    pub fn start(&mut self) {
+        if !self.is_spinning() {
+            *self = Self::Spinning { angle: 0.0 };
+        }
+    }
+
+    /// Turns the icon by one frame. Unless versions are still `loading`, it stops at the end
+    /// of the turn.
+    pub fn advance(&mut self, loading: bool) {
+        // A frame can still arrive after the icon has stopped.
+        let Self::Spinning { angle } = self else {
+            return;
+        };
+        *angle += Self::STEP;
+        if *angle >= TAU {
+            if loading {
+                *angle -= TAU;
+            } else {
+                *self = Self::Stopped;
+            }
+        }
+    }
+
+    pub fn is_spinning(&self) -> bool {
+        matches!(self, Self::Spinning { .. })
+    }
+
+    pub fn angle(&self) -> f32 {
+        match self {
+            Self::Stopped => 0.0,
+            Self::Spinning { angle } => *angle,
+        }
     }
 }
 

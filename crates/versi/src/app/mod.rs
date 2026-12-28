@@ -165,7 +165,7 @@ impl Versi {
         };
 
         let is_refresh_animating =
-            matches!(&self.state, AppState::Main(state) if state.refresh_rotation != 0.0);
+            matches!(&self.state, AppState::Main(state) if state.refresh_spinner.is_spinning());
         let animation_tick = if is_refresh_animating {
             iced::time::every(ANIMATION_TICK).map(|_| Message::AnimationTick)
         } else {
