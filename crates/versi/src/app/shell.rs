@@ -500,6 +500,89 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_check_decides_about_a_shell_configured_during_the_check_it_superseded() {
+        let mut app = test_app();
+        let unconfigured = [(ShellType::Bash, VerificationResult::NotConfigured)];
+        let _ = app.update(Message::Navigate(Page::Settings));
+        let _ = app.update(checked(BackendKind::Fnm, 1, &unconfigured));
+
+        let _ = app.update(Message::ConfigureShell(ShellType::Bash));
+        let _ = app.update(Message::Navigate(Page::Settings));
+        let _ = app.update(configured(BackendKind::Fnm, ShellType::Bash, Ok(())));
+        let _ = app.update(Message::Navigate(Page::Settings));
+        let _ = app.update(checked(BackendKind::Fnm, 3, &unconfigured));
+
+        assert!(matches!(
+            status_of(&mut app, ShellType::Bash),
+            ShellStatus::NotConfigured
+        ));
+    }
+
+    #[test]
+    fn flags_read_from_a_shell_before_it_was_configured_stay_out_of_the_settings() {
+        let mut app = test_app();
+        let flags = app.shell_flags();
+        let unreadable = VerificationResult::Error(Arc::new(std::io::Error::other("unreadable")));
+        let _ = app.update(Message::Navigate(Page::Settings));
+        let _ = app.update(checked(
+            BackendKind::Fnm,
+            1,
+            &[(ShellType::Bash, unreadable)],
+        ));
+
+        let _ = app.update(Message::ConfigureShell(ShellType::Bash));
+        let _ = app.update(Message::Navigate(Page::Settings));
+        let _ = app.update(configured(BackendKind::Fnm, ShellType::Bash, Ok(())));
+        let old_line = VerificationResult::Configured {
+            flags: vec!["--corepack-enabled".to_string()],
+        };
+        let _ = app.update(checked(BackendKind::Fnm, 2, &[(ShellType::Bash, old_line)]));
+
+        assert!(!app.main_state().shells.is_checking());
+        assert_eq!(app.shell_flags(), flags);
+    }
+
+    #[test]
+    fn only_a_listed_shell_that_is_not_set_up_but_could_be_is_configured() {
+        use VerificationResult::{
+            ConfigFileNotFound, Configured, Error, FunctionalButNotInConfig, NotConfigured,
+        };
+        let unreadable = Error(Arc::new(std::io::Error::other("unreadable")));
+        let mut app = test_app();
+        app.settings.preferred_backend = Some(BackendKind::Nvm);
+
+        for (shell_type, result, writes) in [
+            (ShellType::Bash, NotConfigured, 1),
+            (ShellType::Bash, ConfigFileNotFound, 1),
+            (ShellType::Bash, unreadable, 1),
+            (ShellType::Bash, Configured { flags: Vec::new() }, 0),
+            (ShellType::Bash, FunctionalButNotInConfig, 0),
+            // nvm cannot be set up in fish.
+            (ShellType::Fish, NotConfigured, 0),
+        ] {
+            app.state = AppState::Onboarding(Box::default());
+            let _ = app.check_shell_setup();
+            let _ = app.update(checked(BackendKind::Nvm, 1, &[(shell_type, result)]));
+
+            let status = format!("{:?}", status_of(&mut app, shell_type));
+            let write = app.update(Message::ConfigureShell(shell_type));
+            assert_eq!(write.units(), writes, "{status}");
+            let write = app.update(Message::ConfigureShell(ShellType::Zsh));
+            assert_eq!(write.units(), 0, "Zsh is not listed");
+        }
+
+        app.state = AppState::Onboarding(Box::default());
+        let _ = app.check_shell_setup();
+        let results = [(ShellType::Bash, NotConfigured)];
+        let _ = app.update(checked(BackendKind::Nvm, 1, &results));
+        let _ = app.update(Message::ConfigureShell(ShellType::Bash));
+        let failure = AppError::ShellNotSupported { shell: "Bash" };
+        let _ = app.update(configured(BackendKind::Nvm, ShellType::Bash, Err(failure)));
+        let retry = app.update(Message::ConfigureShell(ShellType::Bash));
+        assert_eq!(retry.units(), 1);
+    }
+
+    #[test]
     fn results_for_the_backend_used_before_a_switch_are_ignored() {
         let mut app = test_app();
         let flags = app.shell_flags();

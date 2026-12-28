@@ -12,9 +12,9 @@ use super::FetchState;
 pub struct ShellSetupState {
     check: FetchState,
     shells: Vec<ShellSetup>,
-    /// Shells whose configuration ended while the check in flight was running. It may have read
-    /// their config files before that, so it has nothing newer to say about them.
-    configured_during_check: Vec<ShellType>,
+    /// Shells whose configuration ended after the newest check started. It may have read their
+    /// config files before that, so it has nothing newer to say about them.
+    configured_since_check: Vec<ShellType>,
 }
 
 #[derive(Debug)]
@@ -70,7 +70,7 @@ impl ShellSetupState {
 
     /// Starts checking the shells, superseding a check in flight.
     pub fn start_check(&mut self, request: impl FnOnce(u64) -> Task<Message>) -> Task<Message> {
-        self.configured_during_check.clear();
+        self.configured_since_check.clear();
         self.check.start(request)
     }
 
@@ -86,7 +86,7 @@ impl ShellSetupState {
         let Some(results) = self.check.finish(request_seq, Ok(results)) else {
             return;
         };
-        let configured = std::mem::take(&mut self.configured_during_check);
+        let configured = std::mem::take(&mut self.configured_since_check);
         let mut newer = std::mem::take(&mut self.shells);
         newer.retain(|shell| {
             matches!(shell.status, ShellStatus::Configuring)
@@ -124,11 +124,12 @@ impl ShellSetupState {
         true
     }
 
-    /// Takes the outcome of configuring the shell; ignored when it is not being configured.
+    /// Takes the outcome of configuring the shell.
     pub fn finish_configuring(&mut self, shell_type: ShellType, result: Result<(), AppError>) {
-        let shell = self.shells.iter_mut().find(|shell| {
-            shell.shell_type == shell_type && matches!(shell.status, ShellStatus::Configuring)
-        });
+        let shell = self
+            .shells
+            .iter_mut()
+            .find(|shell| shell.shell_type == shell_type);
         let Some(shell) = shell else {
             return;
         };
@@ -136,8 +137,6 @@ impl ShellSetupState {
             Ok(()) => ShellStatus::Configured,
             Err(error) => ShellStatus::ConfigureFailed(error),
         };
-        if self.check.is_loading() {
-            self.configured_during_check.push(shell_type);
-        }
+        self.configured_since_check.push(shell_type);
     }
 }
