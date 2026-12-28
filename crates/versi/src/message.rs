@@ -104,9 +104,17 @@ pub enum Message {
     // Shell integration, from Settings and from onboarding
     /// A shell-init flag, by its `ShellFlag::key`.
     ShellFlagToggled(&'static str, bool),
-    ShellSetupChecked(Vec<(ShellType, versi_shell::VerificationResult)>),
+    ShellSetupChecked {
+        backend: BackendKind,
+        request_seq: u64,
+        results: Vec<(ShellType, versi_shell::VerificationResult)>,
+    },
     ConfigureShell(ShellType),
-    ShellConfigured(ShellType, Result<(), AppError>),
+    ShellConfigured {
+        backend: BackendKind,
+        shell_type: ShellType,
+        result: Result<(), AppError>,
+    },
     ShellFlagsApplied(Result<(), AppError>),
 
     // Onboarding
@@ -161,8 +169,8 @@ impl Message {
             | Self::InstallProgress { .. }
             | Self::OperationComplete { .. }
             | Self::LogFileStatsLoaded(_)
-            | Self::ShellSetupChecked(_)
-            | Self::ShellConfigured(..)
+            | Self::ShellSetupChecked { .. }
+            | Self::ShellConfigured { .. }
             | Self::ShellFlagsApplied(_)
             | Self::OnboardingBackendInstallResult(_)
             | Self::AnimationTick

@@ -40,9 +40,11 @@ pub fn view(state: &OnboardingState, preferred: Option<BackendKind>) -> Element<
                 && !state.confirming_unsafe_install
                 && state.install_error.is_none()
         }
-        OnboardingStep::ConfigureShell => {
-            state.shells.shells.iter().any(|shell| shell.status.works())
-        }
+        OnboardingStep::ConfigureShell => state
+            .shells
+            .shells()
+            .iter()
+            .any(|shell| shell.status.works()),
     };
     let next_label = if state.step == OnboardingStep::ConfigureShell {
         "Finish"
@@ -164,12 +166,12 @@ fn configure_shell(state: &OnboardingState, backend: BackendKind) -> Element<'_,
     ))]
     .spacing(10);
 
-    if state.shells.checking {
+    if state.shells.is_checking() {
         content = content.push(muted("Checking shell configuration…"));
-    } else if state.shells.shells.is_empty() {
+    } else if state.shells.shells().is_empty() {
         content = content.push(muted("No supported shells were detected."));
     }
-    for shell in &state.shells.shells {
+    for shell in state.shells.shells() {
         content = content.push(
             row![
                 text(shell.shell_type.name()).width(110),

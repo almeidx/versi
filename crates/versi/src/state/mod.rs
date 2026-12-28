@@ -21,7 +21,7 @@ pub use ui::{ContextMenu, MenuTarget, Notice};
 #[derive(Debug)]
 pub enum AppState {
     Loading,
-    Onboarding(OnboardingState),
+    Onboarding(Box<OnboardingState>),
     Main(Box<MainState>),
 }
 
