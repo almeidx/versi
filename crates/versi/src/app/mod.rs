@@ -199,7 +199,8 @@ impl Versi {
         })
     }
 
-    /// Detect the backends again and start over with the one to use.
+    /// Detect the backends again and start over with the one to use. From Main, call it only
+    /// when `can_switch_backend()` holds; nothing else enforces that.
     fn reinitialize(&mut self) -> Task<Message> {
         self.state = AppState::Loading;
         self.build_init_task()
