@@ -312,10 +312,10 @@ pub(super) fn install_progress_text(progress: Option<&InstallProgress>) -> Strin
         Some(InstallProgress::Downloading {
             downloaded_bytes,
             total_bytes,
-        }) if *total_bytes > 0 => format!("{}%", percent(*downloaded_bytes, *total_bytes)),
+        }) => format!("{}%", percent(*downloaded_bytes, *total_bytes)),
         Some(InstallProgress::Extracting) => "extracting…".to_string(),
         Some(InstallProgress::Configuring) => "configuring…".to_string(),
-        _ => "starting…".to_string(),
+        None => "starting…".to_string(),
     }
 }
 

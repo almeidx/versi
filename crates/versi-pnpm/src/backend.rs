@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::process::Stdio;
 
@@ -108,11 +109,25 @@ struct LogRecord {
     message: Option<String>,
 }
 
+/// How far an install has come. A failed download may start over; once the
+/// package is fetched, the phase only moves forward.
+#[derive(Clone, Copy, Default)]
+enum InstallPhase {
+    /// No download has started, or its size is unknown.
+    #[default]
+    Starting,
+    Downloading {
+        total_bytes: NonZeroU64,
+    },
+    Extracting,
+    Configuring,
+}
+
 /// Follows the ndjson log of an install: download progress while it runs,
 /// and the error messages to report if it fails.
 #[derive(Default)]
 struct InstallLog {
-    total_bytes: u64,
+    phase: InstallPhase,
     errors: Vec<String>,
 }
 
@@ -130,19 +145,47 @@ impl InstallLog {
             return None;
         }
 
-        match (record.name.as_str(), record.status.as_deref()) {
-            ("pnpm:fetching-progress", Some("started")) => {
-                self.total_bytes = record.size.unwrap_or(0);
+        match (record.name.as_str(), record.status.as_deref(), self.phase) {
+            // Every attempt starts the download over.
+            (
+                "pnpm:fetching-progress",
+                Some("started"),
+                InstallPhase::Starting | InstallPhase::Downloading { .. },
+            ) => {
+                self.phase = record
+                    .size
+                    .and_then(NonZeroU64::new)
+                    .map_or(InstallPhase::Starting, |total_bytes| {
+                        InstallPhase::Downloading { total_bytes }
+                    });
                 None
             }
-            ("pnpm:fetching-progress", Some("in_progress")) if self.total_bytes > 0 => {
-                Some(InstallProgress::Downloading {
-                    downloaded_bytes: record.downloaded?.min(self.total_bytes),
-                    total_bytes: self.total_bytes,
-                })
+            (
+                "pnpm:fetching-progress",
+                Some("in_progress"),
+                InstallPhase::Downloading { total_bytes },
+            ) => Some(InstallProgress::Downloading {
+                downloaded_bytes: record.downloaded?.min(total_bytes.get()),
+                total_bytes: total_bytes.get(),
+            }),
+            (
+                "pnpm:progress",
+                Some("fetched"),
+                InstallPhase::Starting | InstallPhase::Downloading { .. },
+            ) => {
+                self.phase = InstallPhase::Extracting;
+                Some(InstallProgress::Extracting)
             }
-            ("pnpm:progress", Some("fetched")) => Some(InstallProgress::Extracting),
-            ("pnpm:progress", Some("imported")) => Some(InstallProgress::Configuring),
+            (
+                "pnpm:progress",
+                Some("imported"),
+                InstallPhase::Starting
+                | InstallPhase::Downloading { .. }
+                | InstallPhase::Extracting,
+            ) => {
+                self.phase = InstallPhase::Configuring;
+                Some(InstallProgress::Configuring)
+            }
             _ => None,
         }
     }

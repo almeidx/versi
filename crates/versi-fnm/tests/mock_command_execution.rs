@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use tempfile::{TempDir, tempdir};
 use tokio::sync::mpsc;
-use versi_backend::{BackendError, VersionManager};
+use versi_backend::{BackendError, InstallProgress, VersionManager};
 use versi_fnm::FnmBackend;
 
 const MOCK_FNM: &str = r#"#!/usr/bin/env bash
@@ -31,6 +31,10 @@ OUT
     if [[ "$version" == "fail" ]]; then
       echo "install failed intentionally" >&2
       exit 17
+    fi
+    if [[ "$version" == "v20.11.2" ]]; then
+      echo "00:00:01  2.00 KiB/2.00 KiB (4.00 KiB/s, 0s)" >&2
+      echo "00:00:00  1.00 KiB/4.00 KiB (4.00 KiB/s, 1s)" >&2
     fi
     echo "install $version" >> "$log_file"
     ;;
@@ -103,6 +107,30 @@ async fn fnm_backend_executes_mock_commands_and_parses_output() {
     assert_eq!(
         log,
         "install v20.11.1\nuninstall v18.19.1\ndefault v20.11.1\n"
+    );
+}
+
+#[tokio::test]
+async fn a_download_line_after_extraction_started_does_not_move_the_install_back() {
+    let (_temp_dir, backend, _log_path) = mock_backend();
+    let (progress_tx, mut progress_rx) = mpsc::channel(8);
+
+    backend
+        .install("v20.11.2", progress_tx)
+        .await
+        .expect("install");
+
+    let reported: Vec<_> = std::iter::from_fn(|| progress_rx.try_recv().ok()).collect();
+    assert_eq!(
+        reported,
+        [
+            InstallProgress::Downloading {
+                downloaded_bytes: 2048,
+                total_bytes: 2048,
+            },
+            InstallProgress::Extracting,
+            InstallProgress::Configuring,
+        ]
     );
 }
 
