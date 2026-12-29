@@ -26,13 +26,23 @@ impl Versi {
     }
 
     /// Remove the tray icon, or abandon the look-up that would create it.
-    pub(super) fn stop_tray(&mut self) {
+    pub(super) fn stop_tray(&mut self) -> Task<Message> {
         self.tray_host_check.cancel();
         tray::destroy_tray();
+        self.show_window_without_tray()
+    }
+
+    /// Without a tray icon, the window is the only way to reach the app.
+    fn show_window_without_tray(&mut self) -> Task<Message> {
+        if self.window.is_showing() {
+            Task::none()
+        } else {
+            self.show_window()
+        }
     }
 
     /// Create the tray icon. Only now is it known whether there is a tray to start minimized
-    /// to.
+    /// to; if there is none, the window opens after all.
     pub(super) fn handle_tray_host_checked(
         &mut self,
         request_seq: u64,
@@ -50,24 +60,25 @@ impl Versi {
         match created {
             Ok(()) => {
                 self.refresh_tray();
-                if startup && self.settings.start_minimized {
-                    return self.hide_window();
+                if !self.window.is_showing() {
+                    platform::set_dock_visible(false);
                 }
+                Task::none()
             }
             Err(reason) => {
                 log::warn!("Tray icon not shown: {reason}");
                 if !startup && let AppState::Main(state) = &mut self.state {
                     state.report_error(format!("Could not show the tray icon: {reason}."));
                 }
+                self.show_window_without_tray()
             }
         }
-        Task::none()
     }
 
     pub(super) fn handle_tray_event(&mut self, msg: TrayMessage) -> Task<Message> {
         match msg {
             TrayMessage::HideWindow => self.hide_window(),
-            TrayMessage::ToggleWindow if self.window_visible => self.hide_window(),
+            TrayMessage::ToggleWindow if self.window.is_showing() => self.hide_window(),
             TrayMessage::ShowWindow | TrayMessage::ToggleWindow => self.show_window(),
             TrayMessage::ShowContextMenu => {
                 self.refresh_tray();
@@ -84,24 +95,24 @@ impl Versi {
         }
     }
 
-    /// Call whenever the installed versions or the window's visibility change.
+    /// Call whenever the installed versions change, or the window is shown or hidden.
     pub(super) fn refresh_tray(&self) {
         let installed = match &self.state {
             AppState::Main(state) => state.env.installed_versions.as_slice(),
             _ => &[],
         };
-        tray::refresh(installed, self.window_visible, &self.title());
+        tray::refresh(installed, self.window.is_showing(), &self.title());
     }
 }
 
-// No test answers the current look-up with a host: that creates a real icon, which needs a
-// display.
 #[cfg(test)]
 mod tests {
-    use super::super::{Versi, test_app};
+    use iced_runtime::Action;
+
+    use super::super::{Versi, actions, test_app};
     use crate::message::Message;
-    use crate::settings::TrayBehavior;
-    use crate::tray;
+    use crate::settings::{AppSettings, TrayBehavior};
+    use crate::tray::{self, TestIcon, TrayMessage};
 
     const ALWAYS: TrayBehavior = TrayBehavior::AlwaysRunning {
         launch_at_login: false,
@@ -114,6 +125,14 @@ mod tests {
         app.settings.start_minimized = true;
         let _ = app.start_tray(startup);
         app
+    }
+
+    /// An app that has just been launched with "Start minimized" on.
+    fn start_minimized(tray_behavior: TrayBehavior) -> Versi {
+        let mut settings = AppSettings::default();
+        settings.start_minimized = true;
+        settings.tray_behavior = tray_behavior;
+        Versi::new(settings, test_app().paths, false).0
     }
 
     fn answer(app: &mut Versi, available: bool, startup: bool) {
@@ -142,7 +161,7 @@ mod tests {
 
         answer(&mut app, true, true);
 
-        assert!(app.window_visible);
+        assert!(app.window.is_showing());
         assert!(!tray::is_tray_active());
         assert!(app.tray_host_check.is_loading());
     }
@@ -188,8 +207,60 @@ mod tests {
 
             answer(&mut app, false, startup);
 
-            assert!(app.window_visible);
+            assert!(app.window.is_showing());
             assert_eq!(app.main_state().notices.len(), reported);
         }
+    }
+
+    #[test]
+    fn starting_minimized_opens_no_window_unless_there_is_no_tray_host() {
+        for (host, opens) in [(true, false), (false, true)] {
+            let mut app = start_minimized(ALWAYS);
+            assert!(!app.window.is_showing());
+
+            let _icon = host.then(TestIcon::new);
+            answer(&mut app, host, true);
+
+            assert_eq!(app.window.is_showing(), opens, "host: {host}");
+        }
+    }
+
+    #[test]
+    fn starting_minimized_without_a_tray_icon_opens_the_window_at_once() {
+        let app = start_minimized(TrayBehavior::Disabled);
+
+        assert!(app.window.is_showing());
+    }
+
+    #[test]
+    fn removing_the_tray_icon_brings_a_hidden_window_back() {
+        let mut app = test_app();
+        let _icon = TestIcon::new();
+        let _ = app.update(Message::TrayEvent(TrayMessage::HideWindow));
+        assert!(!app.window.is_showing());
+
+        let _ = app.update(Message::TrayBehaviorChanged(TrayBehavior::Disabled));
+
+        assert!(app.window.is_showing());
+    }
+
+    #[test]
+    fn a_hide_that_arrives_after_the_tray_icon_is_gone_is_ignored() {
+        let mut app = test_app();
+        let _icon = TestIcon::new();
+        let _ = app.update(Message::TrayBehaviorChanged(TrayBehavior::Disabled));
+
+        let _ = app.update(Message::TrayEvent(TrayMessage::HideWindow));
+
+        assert!(app.window.is_showing());
+    }
+
+    #[test]
+    fn quit_in_the_tray_menu_exits() {
+        let mut app = test_app();
+
+        let task = app.update(Message::TrayEvent(TrayMessage::Quit));
+
+        assert!(matches!(actions(task)[..], [Action::Exit]));
     }
 }

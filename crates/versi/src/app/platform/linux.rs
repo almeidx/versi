@@ -4,6 +4,10 @@ use std::path::Path;
 use std::sync::{LazyLock, mpsc};
 use std::time::Duration;
 
+use iced::Task;
+use iced::futures::StreamExt;
+use iced::theme::Mode;
+
 use crate::fs_utils::write_atomic;
 
 /// GTK draws the tray icon and its menu.
@@ -19,6 +23,19 @@ pub(crate) fn window_settings() -> iced::window::settings::PlatformSpecific {
         application_id: versi_core::APP_ID.to_string(),
         ..Default::default()
     }
+}
+
+/// The desktop's colour scheme, now and whenever it changes. Iced's own detection forgets it
+/// each time a window opens, as Linux windows do not report one.
+pub(crate) fn system_theme() -> Task<Mode> {
+    let preferences = mundy::Preferences::stream(mundy::Interest::ColorScheme);
+    Task::stream(
+        preferences.map(|preferences| match preferences.color_scheme {
+            mundy::ColorScheme::NoPreference => Mode::None,
+            mundy::ColorScheme::Light => Mode::Light,
+            mundy::ColorScheme::Dark => Mode::Dark,
+        }),
+    )
 }
 
 /// Whether something on the session bus shows tray icons. Without it close-to-tray and
@@ -110,14 +127,16 @@ async fn emit_badge_update(connection: &zbus::Connection, visible: bool) -> zbus
         .await
 }
 
-pub(crate) fn set_dock_visible(_visible: bool) {}
-
-pub(crate) fn is_wayland() -> bool {
-    std::env::var("XDG_SESSION_TYPE").map_or_else(
-        |_| std::env::var_os("WAYLAND_DISPLAY").is_some(),
-        |session| session == "wayland",
-    )
+/// Whether the window system can hide a window, which Wayland cannot. This is how winit chooses
+/// between Wayland and X11. Ask before the event loop is created, as connecting to Wayland
+/// removes `WAYLAND_SOCKET`.
+pub(crate) fn can_hide_window() -> bool {
+    !["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+        .iter()
+        .any(|name| std::env::var(name).is_ok_and(|value| !value.is_empty()))
 }
+
+pub(crate) fn set_dock_visible(_visible: bool) {}
 
 /// Whether the session starts Versi from `entry`. Desktops turn an entry off by editing it.
 pub(crate) fn launches_at_login(entry: &Path) -> bool {

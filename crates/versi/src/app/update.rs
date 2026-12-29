@@ -3,11 +3,11 @@ use std::time::Duration;
 use iced::Task;
 
 use crate::message::Message;
-use crate::state::{AppState, Modal, OnboardingState, Overlay, Page, RemoteKind};
+use crate::state::{AppState, Modal, Notice, OnboardingState, Overlay, Page, RemoteKind};
 
 use super::{Versi, platform};
 
-/// How long a failed operation stays reported above the status bar.
+/// How long a failed operation stays reported above the status bar while the window shows.
 const NOTICE_LIFETIME: Duration = Duration::from_secs(15);
 const APP_UPDATE_CHECK_INTERVAL: Duration = Duration::from_hours(6);
 const SECURITY_ADVISORY_CHECK_INTERVAL: Duration = Duration::from_hours(24);
@@ -91,6 +91,10 @@ impl Versi {
                 state.overlay = Some(Overlay::Dialog(Modal::VersionDetail(version)));
             }),
             Message::CursorMoved(point) => self.with_main(|state| state.cursor_position = point),
+            // The list of a new window reports that it is at the top before it is scrolled to
+            // where the last one was.
+            Message::ListScrolled(_) if !self.window.is_open() => Task::none(),
+            Message::ListScrolled(offset) => self.with_main(|state| state.list_offset = offset),
             Message::ShowContextMenu(target) => self.with_main(|state| state.open_menu(target)),
             Message::ShowKeyboardShortcuts => self.with_main(|state| {
                 state.overlay = Some(Overlay::Dialog(Modal::KeyboardShortcuts));
@@ -245,22 +249,14 @@ impl Versi {
                 Task::none()
             }
             Message::Tick => self.handle_tick(),
-            Message::WindowEvent(
-                iced::window::Event::CloseRequested | iced::window::Event::Closed,
-            )
-            | Message::CloseWindow => self.handle_window_close(),
-            Message::WindowEvent(iced::window::Event::Resized(size)) => {
-                self.window_size = Some(size);
-                Task::none()
+            Message::WindowEvent(id, event) if self.window.is_current(id) => {
+                self.handle_window_event(&event)
             }
-            Message::WindowEvent(iced::window::Event::Moved(point)) => {
-                self.window_position = Some(point);
-                Task::none()
-            }
-            Message::CloseContextMenu | Message::WindowEvent(_) => Task::none(),
+            Message::CloseContextMenu | Message::WindowEvent(..) => Task::none(),
+            Message::CloseWindow => self.handle_window_close(),
             Message::WindowOpened(id) => self.handle_window_opened(id),
-            Message::HideDockIcon => {
-                platform::set_dock_visible(false);
+            Message::WindowMaximized(maximized) => {
+                self.window_maximized = maximized;
                 Task::none()
             }
             Message::TrayEvent(event) => self.handle_tray_event(event),
@@ -382,9 +378,13 @@ impl Versi {
         let AppState::Main(state) = &mut self.state else {
             return Task::none();
         };
-        state
-            .notices
-            .retain(|notice| !notice.is_older_than(NOTICE_LIFETIME));
+        if self.window.is_showing() {
+            state
+                .notices
+                .retain(|notice| !notice.is_older_than(NOTICE_LIFETIME));
+        } else {
+            state.notices.iter_mut().for_each(Notice::restart);
+        }
 
         let today = chrono::Utc::now().date_naive();
         let day_changed = state.today != today;
@@ -428,8 +428,9 @@ mod tests {
     use super::*;
     use crate::error::AppError;
     use crate::settings::AppUpdateBehavior;
-    use crate::state::{MenuTarget, Operation, RemoteData, Selection};
+    use crate::state::{MenuTarget, Operation, RemoteData, Selection, WindowState};
     use crate::test_fixtures::{installed, remote, schedule_with_eol_major};
+    use crate::tray::TrayMessage;
     use versi_backend::NodeVersion;
 
     #[test]
@@ -566,6 +567,24 @@ mod tests {
         let _ = app.update(Message::Dismiss);
         assert!(app.main_state().overlay.is_none());
         assert_eq!(app.main_state().search_query, "22");
+    }
+
+    #[test]
+    fn a_failure_reported_while_the_window_is_hidden_can_still_be_read_once_it_shows() {
+        let mut app = test_app();
+        app.main_state_mut()
+            .report_error("Could not install".to_string());
+        app.window = WindowState::Hidden(iced::window::Id::unique());
+        app.main_state_mut().notices[0].age_by(NOTICE_LIFETIME);
+
+        let _ = app.update(Message::Tick);
+        let _ = app.update(Message::TrayEvent(TrayMessage::ShowWindow));
+        let _ = app.update(Message::Tick);
+        assert_eq!(app.main_state().notices.len(), 1);
+
+        app.main_state_mut().notices[0].age_by(NOTICE_LIFETIME);
+        let _ = app.update(Message::Tick);
+        assert!(app.main_state().notices.is_empty());
     }
 
     #[test]

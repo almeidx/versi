@@ -2,12 +2,20 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use iced::Task;
+use iced::theme::Mode;
+
 use crate::fs_utils::write_atomic;
 
 pub(crate) fn init() {}
 
 pub(crate) fn window_settings() -> iced::window::settings::PlatformSpecific {
     iced::window::settings::PlatformSpecific::default()
+}
+
+/// The system's appearance; iced reports its changes.
+pub(crate) fn system_theme() -> Task<Mode> {
+    iced::system::theme()
 }
 
 /// The menu bar always takes status items.
@@ -37,6 +45,10 @@ pub(crate) fn set_update_badge(visible: bool) {
     }
 }
 
+pub(crate) fn can_hide_window() -> bool {
+    true
+}
+
 pub(crate) fn set_dock_visible(visible: bool) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
@@ -51,10 +63,6 @@ pub(crate) fn set_dock_visible(visible: bool) {
         NSApplicationActivationPolicy::Accessory
     };
     app.setActivationPolicy(policy);
-}
-
-pub(crate) fn is_wayland() -> bool {
-    false
 }
 
 /// Whether launchd starts Versi from `entry`.

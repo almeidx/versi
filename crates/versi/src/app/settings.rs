@@ -118,8 +118,9 @@ impl Versi {
         self.save_settings();
 
         if behavior == TrayBehavior::Disabled {
-            self.stop_tray();
-        } else if old_behavior == TrayBehavior::Disabled {
+            return self.stop_tray();
+        }
+        if old_behavior == TrayBehavior::Disabled {
             return self.start_tray(false);
         }
         Task::none()
