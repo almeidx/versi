@@ -3,6 +3,32 @@
 All notable changes to this project will be documented in this file.
 
 
+## [1.1.0] - 2026-12-29
+
+- fix: make hiding and reopening the window from the tray work on Wayland (#251)
+- fix: wait for running work before restarting to update (#249)
+- fix: reopen Versi after an update even when the old one is slow to exit (#245)
+- fix: keep a working app when a macOS update fails or is interrupted (#240)
+- fix: keep launch at login in step with what the system will do (#247)
+- fix: find the version manager that setup has just installed (#250)
+- fix: keep first-run setup from getting stuck or setting up the wrong version manager (#246)
+- fix: keep shell options and config files in step when changes overlap (#242)
+- fix: keep outdated shell checks from changing the settings and the shell status (#239)
+- fix: keep an app update that has started until the restart (#237)
+- fix: keep the version that is becoming the default when updating or cleaning up (#248)
+- fix: run pnpm installs one at a time (#244)
+- fix: keep the old version when the install that replaces it fails (#243)
+- fix: stop late results from another version manager cancelling a quick action (#238)
+- fix: refuse to switch the version manager while operations run (#235)
+- fix: stop an outdated tray check from hiding the window (#233)
+- refactor: keep install progress from moving backwards (#231)
+- refactor: track each request in one explicit phase (#234)
+- fix: never open a context menu under a dialog (#241)
+- fix: stop Enter and Delete from acting on versions the list no longer shows (#236)
+- fix: stop the refresh icon from jumping back or spinning an extra turn (#232)
+- deps: Lock file maintenance (#230)
+- deps: Update patch/minor dependencies (#228)
+
 ## [1.0.4] - 2026-12-18
 
 - build: build the Arch, RPM and Debian packages from one binary (#224)
