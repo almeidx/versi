@@ -9,7 +9,7 @@ mod selection;
 mod shell;
 mod ui;
 
-pub use app_update::AppUpdateState;
+pub use app_update::{AppUpdateState, RestartBlocker};
 pub use environment::{EnvironmentState, RefreshSpinner};
 pub use fetch::FetchState;
 pub use main::{MainState, NetworkStatus, RemoteData, RemoteKind, Update};

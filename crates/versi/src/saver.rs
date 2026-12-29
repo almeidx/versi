@@ -5,10 +5,10 @@ use std::time::Duration;
 
 const DEBOUNCE: Duration = Duration::from_millis(250);
 
-struct Job<T> {
-    value: T,
-    /// Signalled once the value is saved; set by [`BackgroundSaver::save_now`].
-    saved: Option<mpsc::SyncSender<()>>,
+enum Job<T> {
+    Save(T),
+    /// Signalled once everything handed over before it is saved.
+    Flush(mpsc::SyncSender<()>),
 }
 
 /// Saves values on a thread of its own, one at a time and in the order they were handed over,
@@ -21,15 +21,23 @@ impl<T: Send + 'static> BackgroundSaver<T> {
     pub fn new(save: impl Fn(&T) + Send + 'static) -> Self {
         let (jobs, queue) = mpsc::channel::<Job<T>>();
         std::thread::spawn(move || {
-            while let Ok(mut job) = queue.recv() {
-                while job.saved.is_none()
-                    && let Ok(newer) = queue.recv_timeout(DEBOUNCE)
-                {
-                    job = newer;
-                }
-                save(&job.value);
-                if let Some(saved) = job.saved {
-                    let _ = saved.send(());
+            while let Ok(job) = queue.recv() {
+                let flushed = match job {
+                    Job::Flush(flushed) => Some(flushed),
+                    Job::Save(mut value) => {
+                        let flushed = loop {
+                            match queue.recv_timeout(DEBOUNCE) {
+                                Ok(Job::Save(newer)) => value = newer,
+                                Ok(Job::Flush(flushed)) => break Some(flushed),
+                                Err(_) => break None,
+                            }
+                        };
+                        save(&value);
+                        flushed
+                    }
+                };
+                if let Some(flushed) = flushed {
+                    let _ = flushed.send(());
                 }
             }
         });
@@ -38,17 +46,19 @@ impl<T: Send + 'static> BackgroundSaver<T> {
 
     /// Saves `value` shortly; values handed over in quick succession collapse into the newest.
     pub fn save_later(&self, value: T) {
-        let _ = self.jobs.send(Job { value, saved: None });
+        let _ = self.jobs.send(Job::Save(value));
     }
 
     /// Saves `value` before returning, superseding anything handed over earlier.
     pub fn save_now(&self, value: T) {
-        let (saved, wait) = mpsc::sync_channel(1);
-        let job = Job {
-            value,
-            saved: Some(saved),
-        };
-        if self.jobs.send(job).is_ok() {
+        self.save_later(value);
+        self.flush();
+    }
+
+    /// Returns once everything handed over is saved.
+    pub fn flush(&self) {
+        let (flushed, wait) = mpsc::sync_channel(1);
+        if self.jobs.send(Job::Flush(flushed)).is_ok() {
             let _ = wait.recv();
         }
     }

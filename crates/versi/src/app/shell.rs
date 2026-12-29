@@ -206,7 +206,9 @@ impl Versi {
         {
             setup.finish_write(written.change, &result);
         }
-        if written.change == ShellChange::Flags
+        // A shell that could not be set up shows it itself, but not for long when a restart is
+        // waiting for this write.
+        if (written.change == ShellChange::Flags || self.app_update.awaits_restart())
             && let Err(error) = result
             && let AppState::Main(state) = &mut self.state
         {

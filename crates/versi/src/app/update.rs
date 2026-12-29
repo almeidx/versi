@@ -13,8 +13,23 @@ const APP_UPDATE_CHECK_INTERVAL: Duration = Duration::from_hours(6);
 const SECURITY_ADVISORY_CHECK_INTERVAL: Duration = Duration::from_hours(24);
 
 impl Versi {
-    #[allow(clippy::too_many_lines)]
+    /// Handles `message`, and restarts into an update when that ends the wait for it.
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // The process is about to exit, which would cut off whatever starts now.
+        if self.app_update.is_restarting() {
+            return Task::none();
+        }
+        let blocker = self.restart_blocker();
+        let task = self.handle_message(message);
+        if self.restart_when_idle(blocker) {
+            iced::exit()
+        } else {
+            task
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn handle_message(&mut self, message: Message) -> Task<Message> {
         // This is also all that `CloseContextMenu` does.
         if message.closes_context_menu()
             && let AppState::Main(state) = &mut self.state
@@ -271,7 +286,14 @@ impl Versi {
                 self.app_update.finish(*result);
                 Task::none()
             }
-            Message::RestartApp => self.handle_restart_app(),
+            Message::RestartApp => {
+                self.handle_restart_app();
+                Task::none()
+            }
+            Message::CancelRestart => {
+                self.app_update.cancel_restart();
+                Task::none()
+            }
             Message::BackendUpdateChecked {
                 request_seq,
                 result,

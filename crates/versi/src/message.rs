@@ -141,7 +141,9 @@ pub enum Message {
     StartAppUpdate,
     AppUpdateProgress(UpdateProgress),
     AppUpdateComplete(Box<Result<(), AppError>>),
+    /// Restart into the installed update, once nothing holds it up any more.
     RestartApp,
+    CancelRestart,
     BackendUpdateChecked {
         request_seq: u64,
         result: Box<Result<Option<BackendUpdate>, AppError>>,
@@ -237,6 +239,7 @@ impl Message {
             | Self::OpenAppUpdate
             | Self::StartAppUpdate
             | Self::RestartApp
+            | Self::CancelRestart
             | Self::OpenBackendUpdate => true,
         }
     }
