@@ -43,7 +43,6 @@ pub fn view(state: &MainState) -> Element<'_, Message> {
 }
 
 fn toolbar(state: &MainState) -> Element<'_, Message> {
-    let installed = &state.env.installed_versions;
     let idle = state.operation_queue.batch().is_none();
 
     let updates = state.updates.len();
@@ -52,14 +51,7 @@ fn toolbar(state: &MainState) -> Element<'_, Message> {
     } else {
         "Update All".to_string()
     };
-    let removable = plan::cleanup(
-        installed,
-        state.available_versions.schedule.as_ref(),
-        state.today,
-        true,
-        true,
-    )
-    .len();
+    let removable = state.cleanup(true, true).len();
 
     let search = text_input(
         "Search versions: 22, lts, jod, latest…",
