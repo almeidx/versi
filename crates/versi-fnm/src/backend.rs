@@ -126,8 +126,8 @@ impl FnmBackend {
 struct InstallProgressParser {
     progress_tx: mpsc::Sender<InstallProgress>,
     remainder: String,
-    last_progress: Option<(u64, u64)>,
-    sent_extracting: bool,
+    /// The last progress sent, which is the phase the install is in.
+    reported: Option<InstallProgress>,
 }
 
 impl InstallProgressParser {
@@ -135,9 +135,13 @@ impl InstallProgressParser {
         Self {
             progress_tx,
             remainder: String::new(),
-            last_progress: None,
-            sent_extracting: false,
+            reported: None,
         }
+    }
+
+    fn report(&mut self, progress: InstallProgress) {
+        let _ = self.progress_tx.try_send(progress);
+        self.reported = Some(progress);
     }
 
     fn feed_bytes(&mut self, chunk: &[u8]) {
@@ -150,22 +154,28 @@ impl InstallProgressParser {
     }
 
     fn process_line(&mut self, line: &str) {
-        let Some(progress) = parse_download_progress(&sanitize_terminal_text(line)) else {
+        // The download is over once a later phase was reported.
+        if !matches!(
+            self.reported,
+            None | Some(InstallProgress::Downloading { .. })
+        ) {
+            return;
+        }
+        let Some((downloaded_bytes, total_bytes)) =
+            parse_download_progress(&sanitize_terminal_text(line))
+        else {
             return;
         };
-        let (downloaded_bytes, total_bytes) = progress;
 
-        if self.last_progress != Some(progress) {
-            let _ = self.progress_tx.try_send(InstallProgress::Downloading {
-                downloaded_bytes,
-                total_bytes,
-            });
-            self.last_progress = Some(progress);
+        let progress = InstallProgress::Downloading {
+            downloaded_bytes,
+            total_bytes,
+        };
+        if self.reported != Some(progress) {
+            self.report(progress);
         }
-
-        if downloaded_bytes >= total_bytes && !self.sent_extracting {
-            let _ = self.progress_tx.try_send(InstallProgress::Extracting);
-            self.sent_extracting = true;
+        if downloaded_bytes >= total_bytes {
+            self.report(InstallProgress::Extracting);
         }
     }
 
@@ -174,11 +184,11 @@ impl InstallProgressParser {
         let line = std::mem::take(&mut self.remainder);
         self.process_line(&line);
 
-        if self.last_progress.is_some() {
-            if !self.sent_extracting {
-                let _ = self.progress_tx.try_send(InstallProgress::Extracting);
-            }
-            let _ = self.progress_tx.try_send(InstallProgress::Configuring);
+        if matches!(self.reported, Some(InstallProgress::Downloading { .. })) {
+            self.report(InstallProgress::Extracting);
+        }
+        if self.reported.is_some() {
+            self.report(InstallProgress::Configuring);
         }
     }
 }
