@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use iced::Task;
 
@@ -9,8 +9,6 @@ use crate::state::{
 
 use super::{Versi, platform};
 
-/// A second click on the selected row within this time opens its details.
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// How long a failed operation stays reported above the status bar.
 const NOTICE_LIFETIME: Duration = Duration::from_secs(15);
 const APP_UPDATE_CHECK_INTERVAL: Duration = Duration::from_hours(6);
@@ -47,10 +45,7 @@ impl Versi {
                 }
                 iced::widget::operation::focus(crate::views::versions::SEARCH_INPUT_ID)
             }
-            Message::SearchChanged(query) => self.with_main(|state| {
-                state.search_query = query;
-                state.selected = None;
-            }),
+            Message::SearchChanged(query) => self.with_main(|state| state.set_search_query(query)),
             Message::LtsOnlyToggled(value) => self.with_main(|state| state.lts_only = value),
             Message::HideInstalledToggled(value) => {
                 self.with_main(|state| state.hide_installed = value)
@@ -61,13 +56,7 @@ impl Versi {
                 }
             }),
             Message::SelectVersion(version) => self.with_main(|state| {
-                let again = state.selected == Some(version)
-                    && state
-                        .selected_at
-                        .is_some_and(|at| at.elapsed() < DOUBLE_CLICK);
-                state.selected = Some(version);
-                state.selected_at = Some(Instant::now());
-                if again {
+                if state.selection.click(version) {
                     state.modal = Some(Modal::VersionDetail(version));
                 }
             }),
@@ -102,7 +91,7 @@ impl Versi {
                     return;
                 }
                 if state.page == Page::Versions {
-                    state.search_query.clear();
+                    state.set_search_query(String::new());
                 } else {
                     state.page = Page::Versions;
                 }
@@ -359,17 +348,16 @@ impl Versi {
             let Some(last) = versions.len().checked_sub(1) else {
                 return;
             };
-            let current = state
-                .selected
-                .and_then(|selected| versions.iter().position(|version| *version == selected));
+            let current = versions
+                .iter()
+                .position(|version| state.selection.is_on(*version));
             let next = match (current, forward) {
                 (Some(index), true) => (index + 1).min(last),
                 (Some(index), false) => index.saturating_sub(1),
                 (None, true) => 0,
                 (None, false) => last,
             };
-            state.selected = Some(versions[next]);
-            state.selected_at = None;
+            state.selection.move_to(versions[next]);
         })
     }
 
@@ -381,7 +369,7 @@ impl Versi {
         if state.page != Page::Versions || state.modal.is_some() {
             return None;
         }
-        let version = state.selected?;
+        let version = state.selected_version()?;
         Some((version, state.env.installed_set.contains(&version)))
     }
 
@@ -435,10 +423,13 @@ fn open_url_task(url: String) -> Task<Message> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::super::test_app;
     use super::*;
-    use crate::state::{MenuTarget, RemoteData};
-    use crate::test_fixtures::{installed, schedule_with_eol_major};
+    use crate::error::AppError;
+    use crate::state::{MenuTarget, Operation, RemoteData, Selection};
+    use crate::test_fixtures::{installed, remote, schedule_with_eol_major};
     use versi_backend::NodeVersion;
 
     #[test]
@@ -467,15 +458,18 @@ mod tests {
         assert_eq!(expanded.len(), 2);
 
         let _ = app.update(Message::SelectNextVersion);
-        assert_eq!(app.main_state().selected, Some(expanded[0]));
+        assert_eq!(app.main_state().selected_version(), Some(expanded[0]));
 
         let _ = app.update(Message::SelectPreviousVersion);
-        assert_eq!(app.main_state().selected, Some(expanded[0]));
+        assert_eq!(app.main_state().selected_version(), Some(expanded[0]));
 
         for _ in 0..10 {
             let _ = app.update(Message::SelectNextVersion);
         }
-        assert_eq!(app.main_state().selected, expanded.last().copied());
+        assert_eq!(
+            app.main_state().selected_version(),
+            expanded.last().copied()
+        );
     }
 
     #[test]
@@ -541,5 +535,218 @@ mod tests {
             app.main_state().modal,
             Some(Modal::VersionDetail(v)) if v == version
         ));
+    }
+
+    #[test]
+    fn a_slow_second_click_only_starts_a_new_double_click() {
+        let mut app = test_app();
+        let version = NodeVersion::new(22, 1, 0);
+        let at = Instant::now()
+            .checked_sub(Duration::from_millis(400))
+            .expect("the clock should be past 400 ms");
+        app.main_state_mut().selection = Selection::Clicked { version, at };
+
+        let _ = app.update(Message::SelectVersion(version));
+        assert!(app.main_state().modal.is_none());
+
+        let _ = app.update(Message::SelectVersion(version));
+        assert!(app.main_state().modal.is_some());
+    }
+
+    #[test]
+    fn quick_clicks_on_two_rows_do_not_open_details() {
+        let mut app = test_app();
+        let _ = app.update(Message::SelectVersion(NodeVersion::new(22, 2, 0)));
+        let _ = app.update(Message::SelectVersion(NodeVersion::new(22, 1, 0)));
+        assert!(app.main_state().modal.is_none());
+    }
+
+    #[test]
+    fn a_click_right_after_closing_the_details_does_not_reopen_them() {
+        let mut app = test_app();
+        let version = NodeVersion::new(22, 1, 0);
+        let _ = app.update(Message::SelectVersion(version));
+        let _ = app.update(Message::SelectVersion(version));
+        let _ = app.update(Message::Dismiss);
+        assert!(app.main_state().selection.is_on(version));
+
+        let _ = app.update(Message::SelectVersion(version));
+        assert!(app.main_state().modal.is_none());
+
+        let _ = app.update(Message::SelectVersion(version));
+        assert!(app.main_state().modal.is_some());
+    }
+
+    #[test]
+    fn clicks_with_an_arrow_key_between_them_are_not_a_double_click() {
+        let first = NodeVersion::new(22, 2, 0);
+        // Down leaves the row, up stays on it.
+        for key in [Message::SelectNextVersion, Message::SelectPreviousVersion] {
+            let mut app = test_app();
+            app.main_state_mut().env.update_versions(vec![
+                installed("v22.2.0", false),
+                installed("v22.1.0", false),
+            ]);
+
+            let _ = app.update(Message::SelectVersion(first));
+            let _ = app.update(key);
+            let _ = app.update(Message::SelectVersion(first));
+            assert!(app.main_state().modal.is_none());
+        }
+    }
+
+    #[test]
+    fn typing_or_escape_drops_the_selection_even_if_its_row_stays_listed() {
+        let version = NodeVersion::new(22, 2, 0);
+        for change in [Message::SearchChanged("22.2".to_string()), Message::Dismiss] {
+            let mut app = test_app();
+            let state = app.main_state_mut();
+            state.env.update_versions(vec![installed("v22.2.0", false)]);
+            state
+                .available_versions
+                .store(RemoteData::Versions(vec![remote("v22.2.0", None)]));
+            let _ = app.update(Message::SearchChanged("22".to_string()));
+            let _ = app.update(Message::SelectNextVersion);
+            assert_eq!(app.main_state().selected_version(), Some(version));
+
+            let _ = app.update(change);
+            assert_eq!(app.main_state().visible_versions(), [version]);
+            assert_eq!(app.main_state().selected_version(), None);
+        }
+    }
+
+    #[test]
+    fn backspace_in_an_empty_search_field_keeps_the_selection() {
+        let mut app = test_app();
+        let version = NodeVersion::new(22, 2, 0);
+        app.main_state_mut()
+            .env
+            .update_versions(vec![installed("v22.2.0", false)]);
+        let _ = app.update(Message::SelectVersion(version));
+
+        // The field reports its text again even though there was nothing to delete.
+        let _ = app.update(Message::SearchChanged(String::new()));
+        assert_eq!(app.main_state().selected_version(), Some(version));
+    }
+
+    #[test]
+    fn enter_ignores_a_search_result_once_escape_cleared_the_search() {
+        let mut app = test_app();
+        app.main_state_mut()
+            .available_versions
+            .store(RemoteData::Versions(vec![remote("v22.2.0", None)]));
+        let version = NodeVersion::new(22, 2, 0);
+        let _ = app.update(Message::SearchChanged("22".to_string()));
+        let _ = app.update(Message::SelectNextVersion);
+
+        let _ = app.update(Message::Dismiss);
+        assert_eq!(app.main_state().visible_versions(), []);
+
+        let _ = app.update(Message::ActivateSelectedVersion);
+        let queue = &app.main_state().operation_queue;
+        assert!(queue.active_operation_for(version).is_none());
+    }
+
+    #[test]
+    fn delete_spares_a_version_in_a_collapsed_group_until_it_is_expanded_again() {
+        let mut app = test_app();
+        app.main_state_mut().env.update_versions(vec![
+            installed("v22.2.0", true),
+            installed("v20.1.0", false),
+        ]);
+        let version = NodeVersion::new(20, 1, 0);
+        let _ = app.update(Message::SelectVersion(version));
+
+        let _ = app.update(Message::VersionGroupToggled { major: 20 });
+        let _ = app.update(Message::UninstallSelectedVersion);
+        assert_eq!(app.main_state().operation_queue.len(), 0);
+
+        let _ = app.update(Message::VersionGroupToggled { major: 20 });
+        let _ = app.update(Message::UninstallSelectedVersion);
+        let queue = &app.main_state().operation_queue;
+        assert_eq!(
+            queue.active_operation_for(version),
+            Some(&Operation::Uninstall { version })
+        );
+    }
+
+    #[test]
+    fn enter_ignores_a_search_result_that_a_filter_hides() {
+        let mut app = test_app();
+        app.main_state_mut()
+            .available_versions
+            .store(RemoteData::Versions(vec![remote("v22.2.0", None)]));
+        let _ = app.update(Message::SearchChanged("22".to_string()));
+        let _ = app.update(Message::SelectNextVersion);
+
+        let _ = app.update(Message::LtsOnlyToggled(true));
+        let _ = app.update(Message::ActivateSelectedVersion);
+        assert_eq!(app.main_state().operation_queue.len(), 0);
+    }
+
+    #[test]
+    fn enter_does_not_reinstall_the_version_that_delete_removed() {
+        let mut app = test_app();
+        app.main_state_mut().env.update_versions(vec![
+            installed("v22.2.0", true),
+            installed("v20.1.0", false),
+        ]);
+        let version = NodeVersion::new(20, 1, 0);
+        let _ = app.update(Message::SelectVersion(version));
+        let _ = app.update(Message::UninstallSelectedVersion);
+        let _ = app.update(Message::OperationComplete {
+            operation: Operation::Uninstall { version },
+            result: Ok(()),
+        });
+        let _ = app.update(Message::EnvironmentLoaded {
+            request_seq: 1,
+            result: Ok(vec![installed("v22.2.0", true)]),
+        });
+        assert_eq!(app.main_state().env.installed_versions.len(), 1);
+
+        let _ = app.update(Message::ActivateSelectedVersion);
+        assert_eq!(app.main_state().operation_queue.len(), 0);
+    }
+
+    #[test]
+    fn search_results_can_be_installed_with_the_keyboard_after_a_failed_reload() {
+        let mut app = test_app();
+        app.main_state_mut()
+            .available_versions
+            .store(RemoteData::Versions(vec![remote("v22.2.0", None)]));
+        let _ = app.update(Message::RefreshEnvironment);
+        let _ = app.update(Message::EnvironmentLoaded {
+            request_seq: 1,
+            result: Err(AppError::environment_load_failed("boom".to_string())),
+        });
+        assert!(app.main_state().env.load.error.is_some());
+
+        let _ = app.update(Message::SearchChanged("22".to_string()));
+        let _ = app.update(Message::SelectNextVersion);
+        let _ = app.update(Message::ActivateSelectedVersion);
+        let version = NodeVersion::new(22, 2, 0);
+        let queue = &app.main_state().operation_queue;
+        assert_eq!(
+            queue.active_operation_for(version),
+            Some(&Operation::Install { version })
+        );
+    }
+
+    #[test]
+    fn delete_does_nothing_while_a_failed_reload_replaces_the_list() {
+        let mut app = test_app();
+        app.main_state_mut()
+            .env
+            .update_versions(vec![installed("v20.1.0", false)]);
+        let _ = app.update(Message::SelectVersion(NodeVersion::new(20, 1, 0)));
+        let _ = app.update(Message::RefreshEnvironment);
+        let _ = app.update(Message::EnvironmentLoaded {
+            request_seq: 1,
+            result: Err(AppError::environment_load_failed("boom".to_string())),
+        });
+        assert!(app.main_state().env.load.error.is_some());
+
+        let _ = app.update(Message::UninstallSelectedVersion);
+        assert_eq!(app.main_state().operation_queue.len(), 0);
     }
 }

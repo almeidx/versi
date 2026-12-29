@@ -5,6 +5,7 @@ mod main;
 mod modal;
 mod onboarding;
 mod operations;
+mod selection;
 mod shell;
 mod ui;
 
@@ -15,6 +16,7 @@ pub use main::{AppUpdateState, MainState, NetworkStatus, RemoteData, RemoteKind,
 pub use modal::Modal;
 pub use onboarding::{OnboardingState, OnboardingStep};
 pub use operations::{Operation, OperationQueue};
+pub use selection::Selection;
 pub use shell::{ShellSetup, ShellSetupState, ShellStatus};
 pub use ui::{ContextMenu, MenuTarget, Notice};
 

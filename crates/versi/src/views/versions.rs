@@ -385,7 +385,7 @@ fn version_row<'a>(
         button(line)
             .on_press(Message::SelectVersion(version))
             .padding(0)
-            .style(theme::selectable(state.selected == Some(version))),
+            .style(theme::selectable(state.selection.is_on(version))),
     )
     .on_right_press(Message::ShowContextMenu(MenuTarget::Version(version)))
     .into()
