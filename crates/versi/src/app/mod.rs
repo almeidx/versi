@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use iced::{Element, Subscription, Task, Theme};
 use versi_core::AppPaths;
+use versi_core::auto_update::AutoUpdateError;
 
 use crate::backend_kind::BackendKind;
 use crate::cache::CacheSnapshot;
@@ -24,7 +25,7 @@ use crate::plan;
 use crate::saver::BackgroundSaver;
 use crate::settings::{AppSettings, ThemeSetting};
 use crate::shortcuts;
-use crate::state::{AppState, FetchState};
+use crate::state::{AppState, AppUpdateState, FetchState};
 use crate::tray;
 use crate::views;
 
@@ -36,12 +37,17 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Versi {
     state: AppState,
+    /// Kept out of `state`, which a backend switch replaces while an update may be running.
+    app_update: AppUpdateState,
+    app_update_check: FetchState,
     settings: AppSettings,
     paths: AppPaths,
     settings_saver: BackgroundSaver<AppSettings>,
     cache_saver: BackgroundSaver<CacheSnapshot>,
     /// Shows or clears the "updates available" badge on the app's launcher icon.
     set_update_badge: fn(bool),
+    /// Launches the installed update beside this process.
+    restart_app: fn() -> Result<(), AutoUpdateError>,
     http_client: reqwest::Client,
     /// The look-up for a tray host, which has to find one before the icon is created.
     tray_host_check: FetchState,
@@ -83,11 +89,14 @@ impl Versi {
 
         let mut app = Self {
             state: AppState::Loading,
+            app_update: AppUpdateState::default(),
+            app_update_check: FetchState::default(),
             settings,
             paths,
             settings_saver,
             cache_saver,
             set_update_badge: platform::set_update_badge,
+            restart_app: versi_core::auto_update::restart_app,
             http_client,
             tray_host_check: FetchState::default(),
             window_id: None,
@@ -127,7 +136,9 @@ impl Versi {
             AppState::Onboarding(state) => {
                 views::onboarding::view(state, self.settings.preferred_backend)
             }
-            AppState::Main(state) => views::main(state, &self.settings, &self.paths),
+            AppState::Main(state) => {
+                views::main(state, &self.app_update, &self.settings, &self.paths)
+            }
         }
     }
 
@@ -229,6 +240,8 @@ impl Versi {
 fn test_app() -> Versi {
     Versi {
         state: AppState::Main(Box::new(crate::test_fixtures::main_state())),
+        app_update: AppUpdateState::default(),
+        app_update_check: FetchState::default(),
         settings: AppSettings::default(),
         paths: AppPaths {
             config_dir: "/nonexistent/versi-test/config".into(),
@@ -238,6 +251,7 @@ fn test_app() -> Versi {
         settings_saver: BackgroundSaver::new(|_| {}),
         cache_saver: BackgroundSaver::new(|_| {}),
         set_update_badge: |_| {},
+        restart_app: || Ok(()),
         http_client: reqwest::Client::new(),
         tray_host_check: FetchState::default(),
         window_id: None,

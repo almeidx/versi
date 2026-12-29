@@ -7,7 +7,7 @@ use iced::Task;
 use crate::backend_kind::BackendKind;
 use crate::message::Message;
 use crate::settings::{AppUpdateBehavior, TrayBehavior};
-use crate::state::{AppState, AppUpdateState};
+use crate::state::AppState;
 
 use super::{Versi, platform};
 
@@ -52,14 +52,9 @@ impl Versi {
         self.settings.app_update_behavior = behavior;
         self.save_settings();
 
-        if let AppState::Main(state) = &mut self.state
-            && behavior == AppUpdateBehavior::DoNotCheck
-        {
-            state.app_update = None;
-            state.app_update_check.cancel();
-            if matches!(state.app_update_state, AppUpdateState::Failed(_)) {
-                state.app_update_state = AppUpdateState::Idle;
-            }
+        if behavior == AppUpdateBehavior::DoNotCheck {
+            self.app_update.offer(None);
+            self.app_update_check.cancel();
             return Task::none();
         }
 

@@ -31,6 +31,7 @@ pub fn loading<'a>() -> Element<'a, Message> {
 
 pub fn main<'a>(
     state: &'a MainState,
+    app_update: &'a AppUpdateState,
     settings: &'a AppSettings,
     paths: &AppPaths,
 ) -> Element<'a, Message> {
@@ -46,7 +47,7 @@ pub fn main<'a>(
         horizontal_line(),
         status_bar(state)
     ];
-    let window = row![sidebar(state), vertical_line(), content];
+    let window = row![sidebar(state, app_update), vertical_line(), content];
 
     let layers = stack![mouse_area(window).on_move(Message::CursorMoved)];
     match &state.overlay {
@@ -57,7 +58,7 @@ pub fn main<'a>(
     .into()
 }
 
-fn sidebar(state: &MainState) -> Element<'_, Message> {
+fn sidebar<'a>(state: &'a MainState, app_update: &'a AppUpdateState) -> Element<'a, Message> {
     let mut sidebar = column![
         nav_item(icon::layers(15.0), "Versions", Page::Versions, state.page),
         nav_item(icon::settings(15.0), "Settings", Page::Settings, state.page),
@@ -85,9 +86,7 @@ fn sidebar(state: &MainState) -> Element<'_, Message> {
             Message::OpenBackendUpdate,
         ));
     }
-    if let Some(update) = &state.app_update {
-        facts = facts.push(app_update(update, &state.app_update_state));
-    }
+    facts = facts.extend(app_update_notice(app_update));
 
     sidebar = sidebar.push(facts);
 
@@ -125,13 +124,11 @@ fn fact(label: &str, value: String) -> Element<'_, Message> {
     .into()
 }
 
-fn app_update<'a>(
-    update: &versi_core::AppUpdate,
-    progress: &'a AppUpdateState,
-) -> Element<'a, Message> {
-    let version = &update.latest_version;
-    match progress {
-        AppUpdateState::Idle => {
+fn app_update_notice(app_update: &AppUpdateState) -> Option<Element<'_, Message>> {
+    let notice = match app_update {
+        AppUpdateState::NoUpdate => return None,
+        AppUpdateState::Available(update) => {
+            let version = &update.latest_version;
             let (notice, links) = if update.download.is_some() {
                 (
                     format!("Versi {version} is available"),
@@ -153,23 +150,29 @@ fn app_update<'a>(
             };
             column![muted(notice), links.spacing(10)].spacing(2).into()
         }
-        AppUpdateState::InProgress(UpdateProgress::Downloading { downloaded, total }) => {
-            muted(format!(
-                "Downloading Versi {version}… {}%",
-                percent(*downloaded, *total)
-            ))
+        AppUpdateState::InProgress { update, progress } => {
+            let version = &update.latest_version;
+            muted(match progress {
+                UpdateProgress::Downloading { downloaded, total } => format!(
+                    "Downloading Versi {version}… {}%",
+                    percent(*downloaded, *total)
+                ),
+                UpdateProgress::Extracting | UpdateProgress::Applying => {
+                    format!("Installing Versi {version}…")
+                }
+            })
             .into()
         }
-        AppUpdateState::InProgress(UpdateProgress::Extracting | UpdateProgress::Applying) => {
-            muted(format!("Installing Versi {version}…")).into()
-        }
-        AppUpdateState::RestartRequired => column![
-            muted(format!("Versi {version} is ready")),
+        AppUpdateState::ReadyToRestart(update) => column![
+            muted(format!("Versi {} is ready", update.latest_version)),
             widgets::link("Restart to update", Message::RestartApp),
         ]
         .spacing(2)
         .into(),
-        AppUpdateState::Failed(error) => column![
+        AppUpdateState::Restarting(update) => {
+            muted(format!("Restarting into Versi {}…", update.latest_version)).into()
+        }
+        AppUpdateState::Failed { error, .. } => column![
             text(format!("Update failed: {error}"))
                 .size(theme::TEXT_SMALL)
                 .style(theme::danger_text),
@@ -181,7 +184,8 @@ fn app_update<'a>(
         ]
         .spacing(2)
         .into(),
-    }
+    };
+    Some(notice)
 }
 
 /// Failed operations, newest last; each stays until dismissed or expired.

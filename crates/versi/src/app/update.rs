@@ -3,7 +3,7 @@ use std::time::Duration;
 use iced::Task;
 
 use crate::message::Message;
-use crate::state::{AppState, AppUpdateState, Modal, OnboardingState, Overlay, Page, RemoteKind};
+use crate::state::{AppState, Modal, OnboardingState, Overlay, Page, RemoteKind};
 
 use super::{Versi, platform};
 
@@ -269,18 +269,17 @@ impl Versi {
                 request_seq,
                 result,
             } => self.handle_app_update_checked(request_seq, *result),
-            Message::OpenAppUpdate => self.with_main_task(|state| {
-                state
-                    .app_update
-                    .as_ref()
-                    .map(|update| open_url_task(update.release_url.clone()))
-            }),
+            Message::OpenAppUpdate => match self.app_update.update() {
+                Some(update) => open_url_task(update.release_url.clone()),
+                None => Task::none(),
+            },
             Message::StartAppUpdate => self.handle_start_app_update(),
-            Message::AppUpdateProgress(progress) => self.with_main(|state| {
-                state.app_update_state = AppUpdateState::InProgress(progress);
-            }),
+            Message::AppUpdateProgress(progress) => {
+                self.app_update.advance(progress);
+                Task::none()
+            }
             Message::AppUpdateComplete(result) => {
-                self.handle_app_update_complete(*result);
+                self.app_update.finish(*result);
                 Task::none()
             }
             Message::RestartApp => self.handle_restart_app(),
@@ -291,12 +290,15 @@ impl Versi {
                 self.handle_backend_update_checked(request_seq, *result);
                 Task::none()
             }
-            Message::OpenBackendUpdate => self.with_main_task(|state| {
-                state
-                    .backend_update
-                    .as_ref()
-                    .map(|update| open_url_task(update.release_url.clone()))
-            }),
+            Message::OpenBackendUpdate => {
+                if let AppState::Main(state) = &self.state
+                    && let Some(update) = &state.backend_update
+                {
+                    open_url_task(update.release_url.clone())
+                } else {
+                    Task::none()
+                }
+            }
         }
     }
 
@@ -305,16 +307,6 @@ impl Versi {
             change(state);
         }
         Task::none()
-    }
-
-    fn with_main_task(
-        &self,
-        task: impl FnOnce(&crate::state::MainState) -> Option<Task<Message>>,
-    ) -> Task<Message> {
-        match &self.state {
-            AppState::Main(state) => task(state).unwrap_or_else(Task::none),
-            _ => Task::none(),
-        }
     }
 
     fn with_onboarding(&mut self, change: impl FnOnce(&mut OnboardingState)) -> Task<Message> {
@@ -386,7 +378,7 @@ impl Versi {
         let today = chrono::Utc::now().date_naive();
         let day_changed = state.today != today;
         state.today = today;
-        let check_app_update = state.app_update_check.is_due(APP_UPDATE_CHECK_INTERVAL);
+        let check_app_update = self.app_update_check.is_due(APP_UPDATE_CHECK_INTERVAL);
         let check_advisories = state
             .available_versions
             .fetch(RemoteKind::Advisories)
@@ -589,9 +581,8 @@ mod tests {
         let failed = || AppError::operation_failed("test", "offline".to_string());
         let loading = |app: &Versi| {
             let state = app.main_state();
-            let app_update = &state.app_update_check;
             let advisories = state.available_versions.fetch(RemoteKind::Advisories);
-            (app_update.is_loading(), advisories.is_loading())
+            (app.app_update_check.is_loading(), advisories.is_loading())
         };
 
         let _ = app.update(Message::Tick);
@@ -614,16 +605,16 @@ mod tests {
     fn ticks_check_for_updates_only_while_checks_are_on_and_turning_them_on_checks_at_once() {
         let mut app = test_app();
         let _ = app.update(Message::Tick);
-        assert!(app.main_state().app_update_check.is_loading());
+        assert!(app.app_update_check.is_loading());
 
         let off = Message::AppUpdateBehaviorChanged(AppUpdateBehavior::DoNotCheck);
         let _ = app.update(off);
         let _ = app.update(Message::Tick);
-        assert!(!app.main_state().app_update_check.is_loading());
+        assert!(!app.app_update_check.is_loading());
 
         let on = Message::AppUpdateBehaviorChanged(AppUpdateBehavior::default());
         let _ = app.update(on);
-        assert!(app.main_state().app_update_check.is_loading());
+        assert!(app.app_update_check.is_loading());
     }
 
     #[test]

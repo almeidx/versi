@@ -109,17 +109,14 @@ impl Versi {
 
     /// Check for a newer Versi, unless a check is running or checks are turned off.
     pub(super) fn check_for_app_update(&mut self) -> Task<Message> {
-        let AppState::Main(state) = &mut self.state else {
-            return Task::none();
-        };
         if self.settings.app_update_behavior == AppUpdateBehavior::DoNotCheck
-            || state.app_update_check.is_loading()
+            || self.app_update_check.is_loading()
         {
             return Task::none();
         }
 
         let client = self.http_client.clone();
-        state.app_update_check.start(|request_seq| {
+        self.app_update_check.start(|request_seq| {
             Task::perform(
                 async move {
                     run_with_timeout(
@@ -143,13 +140,10 @@ impl Versi {
         request_seq: u64,
         result: Result<Option<AppUpdate>, AppError>,
     ) -> Task<Message> {
-        let AppState::Main(state) = &mut self.state else {
+        let Some(found) = self.app_update_check.finish(request_seq, result) else {
             return Task::none();
         };
-        let Some(update) = state.app_update_check.finish(request_seq, result) else {
-            return Task::none();
-        };
-        state.app_update = update;
+        self.app_update.offer(found);
 
         if self.settings.app_update_behavior == AppUpdateBehavior::AutomaticallyUpdate {
             self.handle_start_app_update()
@@ -209,7 +203,7 @@ mod tests {
     use super::super::test_app;
     use crate::error::AppError;
     use crate::settings::AppUpdateBehavior;
-    use crate::state::{RemoteData, RemoteKind};
+    use crate::state::{AppUpdateState, RemoteData, RemoteKind};
     use crate::test_fixtures::{advisories, installed, remote, schedule_with_eol_major};
 
     fn sample(kind: RemoteKind) -> RemoteData {
@@ -321,12 +315,12 @@ mod tests {
 
         let _ = app.check_for_app_update();
         let _ = app.handle_app_update_checked(1, Ok(Some(update())));
-        assert!(app.main_state().app_update.is_some());
+        assert!(matches!(app.app_update, AppUpdateState::Available(_)));
 
         let _ = app.check_for_app_update();
         let _ = app.handle_app_update_behavior_changed(AppUpdateBehavior::DoNotCheck);
         let _ = app.handle_app_update_checked(2, Ok(Some(update())));
-        assert!(app.main_state().app_update.is_none());
-        assert!(!app.main_state().app_update_check.is_loading());
+        assert!(matches!(app.app_update, AppUpdateState::NoUpdate));
+        assert!(!app.app_update_check.is_loading());
     }
 }
