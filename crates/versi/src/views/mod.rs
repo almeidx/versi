@@ -256,15 +256,15 @@ fn activity<'a>(
         .next()
         .map(|operation| operation_text(operation, queue.install_progress(operation.version())));
 
-    if let Some(batch) = &state.batch {
+    if let Some(batch) = queue.batch() {
         bar = bar.push(muted(format!(
             "{} — {} of {}",
             batch.label,
-            (batch.done() + 1).min(batch.total),
+            batch.done + 1,
             batch.total
         )));
         #[allow(clippy::cast_precision_loss)]
-        let fraction = batch.done() as f32 / batch.total.max(1) as f32;
+        let fraction = batch.done as f32 / batch.total as f32;
         bar = bar.push(
             progress_bar(0.0..=1.0, fraction)
                 .length(120)

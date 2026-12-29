@@ -113,7 +113,7 @@ impl Versi {
             }
 
             Message::OpenUpdateAll => self.with_main(|state| {
-                if state.batch.is_none() {
+                if state.operation_queue.batch().is_none() {
                     state.overlay = Some(Overlay::Dialog(Modal::UpdateAll { remove_old: false }));
                 }
             }),
@@ -125,7 +125,7 @@ impl Versi {
             Message::ConfirmUpdateAll => self.handle_confirm_update_all(),
             Message::UpdateMajor(major) => self.handle_update_major(major),
             Message::OpenCleanUp => self.with_main(|state| {
-                if state.batch.is_none() {
+                if state.operation_queue.batch().is_none() {
                     state.overlay = Some(Overlay::Dialog(Modal::CleanUp {
                         older: true,
                         end_of_life: true,

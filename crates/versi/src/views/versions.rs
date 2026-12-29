@@ -44,7 +44,7 @@ pub fn view(state: &MainState) -> Element<'_, Message> {
 
 fn toolbar(state: &MainState) -> Element<'_, Message> {
     let installed = &state.env.installed_versions;
-    let idle = state.batch.is_none();
+    let idle = state.operation_queue.batch().is_none();
 
     let updates = state.updates.len();
     let update_label = if updates > 0 {
