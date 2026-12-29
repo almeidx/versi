@@ -8,7 +8,6 @@ use crate::backend_kind::BackendKind;
 use crate::message::Message;
 use crate::settings::{AppUpdateBehavior, TrayBehavior};
 use crate::state::{AppState, AppUpdateState};
-use crate::tray;
 
 use super::{Versi, platform};
 
@@ -68,7 +67,7 @@ impl Versi {
         self.save_settings();
 
         if behavior == TrayBehavior::Disabled {
-            tray::destroy_tray();
+            self.stop_tray();
         } else if old_behavior == TrayBehavior::Disabled {
             return self.start_tray(false);
         }

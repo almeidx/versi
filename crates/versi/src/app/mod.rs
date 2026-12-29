@@ -24,7 +24,7 @@ use crate::plan;
 use crate::saver::BackgroundSaver;
 use crate::settings::{AppSettings, ThemeSetting};
 use crate::shortcuts;
-use crate::state::AppState;
+use crate::state::{AppState, FetchState};
 use crate::tray;
 use crate::views;
 
@@ -43,6 +43,8 @@ pub struct Versi {
     /// Shows or clears the "updates available" badge on the app's launcher icon.
     set_update_badge: fn(bool),
     http_client: reqwest::Client,
+    /// The look-up for a tray host, which has to find one before the icon is created.
+    tray_host_check: FetchState,
     window_id: Option<iced::window::Id>,
     /// Whether the window should be showing; applied to the window once it has opened.
     window_visible: bool,
@@ -79,7 +81,7 @@ impl Versi {
         })
         .discard();
 
-        let app = Self {
+        let mut app = Self {
             state: AppState::Loading,
             settings,
             paths,
@@ -87,6 +89,7 @@ impl Versi {
             cache_saver,
             set_update_badge: platform::set_update_badge,
             http_client,
+            tray_host_check: FetchState::default(),
             window_id: None,
             window_visible: true,
             window_size: None,
@@ -235,6 +238,7 @@ fn test_app() -> Versi {
         cache_saver: BackgroundSaver::new(|_| {}),
         set_update_badge: |_| {},
         http_client: reqwest::Client::new(),
+        tray_host_check: FetchState::default(),
         window_id: None,
         window_visible: true,
         window_size: None,
