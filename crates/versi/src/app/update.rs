@@ -208,19 +208,7 @@ impl Versi {
                 Task::none()
             }
             Message::ConfigureShell(shell_type) => self.handle_configure_shell(shell_type),
-            Message::ShellConfigured {
-                backend,
-                shell_type,
-                result,
-            } => {
-                self.handle_shell_configured(backend, shell_type, result);
-                Task::none()
-            }
-
-            Message::ShellFlagsApplied(result) => {
-                self.handle_shell_flags_applied(result);
-                Task::none()
-            }
+            Message::ShellConfigWritten(result) => self.handle_shell_config_written(result),
 
             Message::OnboardingNext => self.handle_onboarding_next(),
             Message::OnboardingBack => {
