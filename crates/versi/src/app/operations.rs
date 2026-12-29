@@ -14,7 +14,7 @@ use versi_backend::{BackendError, NodeVersion, VersionManager};
 use crate::error::AppError;
 use crate::message::Message;
 use crate::plan;
-use crate::state::{AppState, Batch, Modal, Operation};
+use crate::state::{AppState, Batch, Modal, Operation, Overlay};
 
 use super::Versi;
 use super::async_helpers::run_with_timeout;
@@ -43,10 +43,10 @@ impl Versi {
             return Task::none();
         };
         if state.env.default_version == Some(version) {
-            state.modal = Some(Modal::ConfirmRemove {
+            state.overlay = Some(Overlay::Dialog(Modal::ConfirmRemove {
                 title: format!("Uninstall {version}?"),
                 versions: vec![version],
-            });
+            }));
             return Task::none();
         }
         self.run_step(Operation::Uninstall { version })
@@ -56,10 +56,10 @@ impl Versi {
         if let AppState::Main(state) = &mut self.state {
             let versions = plan::older_in_major(&state.env.installed_versions, major);
             if !versions.is_empty() {
-                state.modal = Some(Modal::ConfirmRemove {
+                state.overlay = Some(Overlay::Dialog(Modal::ConfirmRemove {
                     title: format!("Remove older Node {major} versions?"),
                     versions,
-                });
+                }));
             }
         }
     }
@@ -74,10 +74,10 @@ impl Versi {
                 .filter(|version| version.major == major)
                 .collect();
             if !versions.is_empty() {
-                state.modal = Some(Modal::ConfirmRemove {
+                state.overlay = Some(Overlay::Dialog(Modal::ConfirmRemove {
                     title: format!("Remove all Node {major} versions?"),
                     versions,
-                });
+                }));
             }
         }
     }
@@ -86,7 +86,8 @@ impl Versi {
         let AppState::Main(state) = &mut self.state else {
             return Task::none();
         };
-        let Some(Modal::ConfirmRemove { versions, .. }) = state.modal.take() else {
+        let Some(Overlay::Dialog(Modal::ConfirmRemove { versions, .. })) = state.overlay.take()
+        else {
             return Task::none();
         };
         let steps = versions
@@ -100,7 +101,7 @@ impl Versi {
         let AppState::Main(state) = &mut self.state else {
             return Task::none();
         };
-        let Some(Modal::UpdateAll { remove_old }) = state.modal.take() else {
+        let Some(Overlay::Dialog(Modal::UpdateAll { remove_old })) = state.overlay.take() else {
             return Task::none();
         };
         let steps = plan::update_steps(&state.env.installed_versions, &state.updates, remove_old);
@@ -121,7 +122,8 @@ impl Versi {
         let AppState::Main(state) = &mut self.state else {
             return Task::none();
         };
-        let Some(Modal::CleanUp { older, end_of_life }) = state.modal.take() else {
+        let Some(Overlay::Dialog(Modal::CleanUp { older, end_of_life })) = state.overlay.take()
+        else {
             return Task::none();
         };
         let steps = plan::cleanup(
@@ -344,8 +346,8 @@ mod tests {
 
         let _ = app.handle_request_uninstall(version("v22.1.0"));
         assert!(matches!(
-            app.main_state().modal,
-            Some(Modal::ConfirmRemove { .. })
+            app.main_state().overlay,
+            Some(Overlay::Dialog(Modal::ConfirmRemove { .. }))
         ));
         let uninstall = Operation::Uninstall {
             version: version("v22.1.0"),

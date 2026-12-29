@@ -13,6 +13,13 @@ pub struct ContextMenu {
     pub position: iced::Point,
 }
 
+/// What is open on top of the window.
+#[derive(Debug)]
+pub enum Overlay {
+    Menu(ContextMenu),
+    Dialog(super::Modal),
+}
+
 /// A failed operation, reported in the strip above the status bar.
 #[derive(Debug, Clone)]
 pub struct Notice {

@@ -146,9 +146,10 @@ pub enum Message {
 }
 
 impl Message {
-    /// Whether an open context menu closes when the message arrives: on anything the user
-    /// does, but not on results and timers that arrive on their own, nor on the messages
-    /// that deal with the menu themselves. Every new message has to be put on one side.
+    /// Whether an open context menu closes when the message arrives: on what the user does, but
+    /// not on pointer movement, window events, or results and timers that arrive on their own.
+    /// `ShowContextMenu` and `Dismiss` are left out because they look at what is open
+    /// themselves. Every new message has to be put on one side.
     pub fn closes_context_menu(&self) -> bool {
         match self {
             Self::TrayHostChecked { .. }

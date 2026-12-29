@@ -15,8 +15,8 @@ use crate::error::AppError;
 use crate::version_query;
 
 use super::{
-    Batch, ContextMenu, EnvironmentState, FetchState, Modal, Notice, OperationQueue, Page,
-    RefreshSpinner, Selection, ShellSetupState,
+    Batch, ContextMenu, EnvironmentState, FetchState, MenuTarget, Notice, OperationQueue, Overlay,
+    Page, RefreshSpinner, Selection, ShellSetupState,
 };
 
 pub struct MainState {
@@ -38,7 +38,7 @@ pub struct MainState {
     pub install_progress: HashMap<NodeVersion, InstallProgress>,
     pub notices: Vec<Notice>,
     next_notice_id: usize,
-    pub modal: Option<Modal>,
+    pub overlay: Option<Overlay>,
     pub search_query: String,
     pub lts_only: bool,
     pub hide_installed: bool,
@@ -52,7 +52,6 @@ pub struct MainState {
     pub log_file_size: Option<u64>,
     pub selection: Selection,
     pub refresh_spinner: RefreshSpinner,
-    pub context_menu: Option<ContextMenu>,
     pub cursor_position: iced::Point,
 }
 
@@ -91,7 +90,7 @@ impl std::fmt::Debug for MainState {
             .field("backend_kind", &self.backend_kind)
             .field("env", &self.env)
             .field("operation_queue", &self.operation_queue)
-            .field("modal", &self.modal)
+            .field("overlay", &self.overlay)
             .field("search_query", &self.search_query)
             .field("page", &self.page)
             .field("selection", &self.selection)
@@ -121,7 +120,7 @@ impl MainState {
             install_progress: HashMap::new(),
             notices: Vec::new(),
             next_notice_id: 0,
-            modal: None,
+            overlay: None,
             search_query: String::new(),
             lts_only: false,
             hide_installed: false,
@@ -135,8 +134,25 @@ impl MainState {
             log_file_size: None,
             selection: Selection::default(),
             refresh_spinner: RefreshSpinner::default(),
-            context_menu: None,
             cursor_position: iced::Point::ORIGIN,
+        }
+    }
+
+    /// Opens a context menu at the cursor, unless a dialog is open: a right-click made just
+    /// before the dialog appeared can arrive after it.
+    pub fn open_menu(&mut self, target: MenuTarget) {
+        if !matches!(self.overlay, Some(Overlay::Dialog(_))) {
+            self.overlay = Some(Overlay::Menu(ContextMenu {
+                target,
+                position: self.cursor_position,
+            }));
+        }
+    }
+
+    /// Closes the context menu, but leaves a dialog open.
+    pub fn close_menu(&mut self) {
+        if matches!(self.overlay, Some(Overlay::Menu(_))) {
+            self.overlay = None;
         }
     }
 

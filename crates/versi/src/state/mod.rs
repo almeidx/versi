@@ -18,7 +18,7 @@ pub use onboarding::{OnboardingState, OnboardingStep};
 pub use operations::{Operation, OperationQueue};
 pub use selection::Selection;
 pub use shell::{ShellSetup, ShellSetupState, ShellStatus};
-pub use ui::{ContextMenu, MenuTarget, Notice};
+pub use ui::{ContextMenu, MenuTarget, Notice, Overlay};
 
 #[derive(Debug)]
 pub enum AppState {
