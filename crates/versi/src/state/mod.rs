@@ -17,7 +17,7 @@ pub use modal::Modal;
 pub use onboarding::{OnboardingState, OnboardingStep};
 pub use operations::{Operation, OperationQueue};
 pub use selection::Selection;
-pub use shell::{ShellSetup, ShellSetupState, ShellStatus};
+pub use shell::{ShellChange, ShellSetup, ShellSetupState, ShellStatus, ShellWrite, ShellWriter};
 pub use ui::{ContextMenu, MenuTarget, Notice, Overlay};
 
 #[derive(Debug)]

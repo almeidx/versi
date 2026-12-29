@@ -25,7 +25,7 @@ use crate::plan;
 use crate::saver::BackgroundSaver;
 use crate::settings::{AppSettings, ThemeSetting};
 use crate::shortcuts;
-use crate::state::{AppState, AppUpdateState, FetchState};
+use crate::state::{AppState, AppUpdateState, FetchState, ShellWriter};
 use crate::tray;
 use crate::views;
 
@@ -44,6 +44,9 @@ pub struct Versi {
     paths: AppPaths,
     settings_saver: BackgroundSaver<AppSettings>,
     cache_saver: BackgroundSaver<CacheSnapshot>,
+    /// Outlives the state of a backend: a write goes on when the backend is switched, and the
+    /// next one may be to the same file.
+    shell_writer: ShellWriter,
     /// Shows or clears the "updates available" badge on the app's launcher icon.
     set_update_badge: fn(bool),
     /// Launches the installed update beside this process.
@@ -95,6 +98,7 @@ impl Versi {
             paths,
             settings_saver,
             cache_saver,
+            shell_writer: ShellWriter::default(),
             set_update_badge: platform::set_update_badge,
             restart_app: versi_core::auto_update::restart_app,
             http_client,
@@ -250,6 +254,7 @@ fn test_app() -> Versi {
         },
         settings_saver: BackgroundSaver::new(|_| {}),
         cache_saver: BackgroundSaver::new(|_| {}),
+        shell_writer: ShellWriter::default(),
         set_update_badge: |_| {},
         restart_app: || Ok(()),
         http_client: reqwest::Client::new(),

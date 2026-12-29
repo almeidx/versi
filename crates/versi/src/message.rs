@@ -111,12 +111,8 @@ pub enum Message {
         results: Vec<(ShellType, versi_shell::VerificationResult)>,
     },
     ConfigureShell(ShellType),
-    ShellConfigured {
-        backend: BackendKind,
-        shell_type: ShellType,
-        result: Result<(), AppError>,
-    },
-    ShellFlagsApplied(Result<(), AppError>),
+    /// How the running write to the shell config files ended.
+    ShellConfigWritten(Result<(), AppError>),
 
     // Onboarding
     OnboardingNext,
@@ -172,8 +168,7 @@ impl Message {
             | Self::OperationComplete { .. }
             | Self::LogFileStatsLoaded(_)
             | Self::ShellSetupChecked { .. }
-            | Self::ShellConfigured { .. }
-            | Self::ShellFlagsApplied(_)
+            | Self::ShellConfigWritten(_)
             | Self::OnboardingBackendInstallResult(_)
             | Self::AnimationTick
             | Self::Tick
