@@ -1,3 +1,4 @@
+mod app_update;
 mod environment;
 mod fetch;
 mod main;
@@ -8,9 +9,10 @@ mod selection;
 mod shell;
 mod ui;
 
+pub use app_update::AppUpdateState;
 pub use environment::{EnvironmentState, RefreshSpinner};
 pub use fetch::FetchState;
-pub use main::{AppUpdateState, MainState, NetworkStatus, RemoteData, RemoteKind, Update};
+pub use main::{MainState, NetworkStatus, RemoteData, RemoteKind, Update};
 pub use modal::Modal;
 pub use onboarding::{OnboardingState, OnboardingStep};
 pub use operations::{Operation, OperationQueue};

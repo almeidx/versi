@@ -3,15 +3,12 @@ use std::sync::Arc;
 
 use chrono::NaiveDate;
 use versi_backend::{DetectedBackend, NodeVersion, RemoteVersion, VersionManager};
-use versi_core::auto_update::UpdateProgress;
 use versi_core::{
-    AppUpdate, BackendUpdate, CachedPreparedAdvisory, ReleaseSchedule, SecurityAdvisory,
-    VersionMeta,
+    BackendUpdate, CachedPreparedAdvisory, ReleaseSchedule, SecurityAdvisory, VersionMeta,
 };
 
 use crate::backend_kind::BackendKind;
 use crate::cache::CacheSnapshot;
-use crate::error::AppError;
 use crate::plan;
 use crate::version_query;
 
@@ -41,9 +38,6 @@ pub struct MainState {
     pub search_query: String,
     pub lts_only: bool,
     pub hide_installed: bool,
-    pub app_update: Option<AppUpdate>,
-    pub app_update_state: AppUpdateState,
-    pub app_update_check: FetchState,
     pub backend_update: Option<BackendUpdate>,
     pub backend_update_check: FetchState,
     pub page: Page,
@@ -59,22 +53,6 @@ pub struct MainState {
 pub struct Update {
     pub from: NodeVersion,
     pub to: NodeVersion,
-}
-
-#[derive(Debug, Clone, Default)]
-pub enum AppUpdateState {
-    #[default]
-    Idle,
-    InProgress(UpdateProgress),
-    RestartRequired,
-    Failed(AppError),
-}
-
-impl AppUpdateState {
-    /// Whether an update may be started: none is running or waiting for a restart.
-    pub fn can_start(&self) -> bool {
-        matches!(self, Self::Idle | Self::Failed(_))
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -122,9 +100,6 @@ impl MainState {
             search_query: String::new(),
             lts_only: false,
             hide_installed: false,
-            app_update: None,
-            app_update_state: AppUpdateState::default(),
-            app_update_check: FetchState::default(),
             backend_update: None,
             backend_update_check: FetchState::default(),
             page: Page::default(),
