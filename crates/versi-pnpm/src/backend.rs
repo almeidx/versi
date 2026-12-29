@@ -28,13 +28,15 @@ pub struct PnpmBackend {
 }
 
 impl PnpmBackend {
-    #[must_use]
-    pub fn detect() -> Option<Self> {
+    /// Every pnpm found, the one on `PATH` first.
+    pub fn find_all() -> impl Iterator<Item = Self> {
         let home = pnpm_home();
-        Some(Self {
-            path: find_pnpm(home.as_deref())?,
-            home: home.unwrap_or_default(),
-        })
+        find_pnpm(home.as_deref())
+            .into_iter()
+            .map(move |path| Self {
+                path,
+                home: home.clone().unwrap_or_default(),
+            })
     }
 
     fn command(&self, args: &[&str]) -> Command {

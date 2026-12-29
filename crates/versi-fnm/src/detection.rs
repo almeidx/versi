@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use versi_backend::env_dir;
+
 pub(crate) fn find_fnm() -> Option<PathBuf> {
     which::which("fnm")
         .ok()
@@ -26,8 +28,8 @@ fn select_fnm_dir(env_dir: Option<PathBuf>, candidates: Vec<PathBuf>) -> Option<
 fn fnm_dir_candidates() -> Vec<PathBuf> {
     let mut paths = Vec::new();
 
-    if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
-        paths.push(PathBuf::from(xdg_data).join("fnm"));
+    if let Some(xdg_data) = env_dir("XDG_DATA_HOME") {
+        paths.push(xdg_data.join("fnm"));
     }
 
     if let Some(home) = dirs::home_dir() {
@@ -57,6 +59,9 @@ fn common_fnm_paths() -> Vec<PathBuf> {
         paths.push(PathBuf::from("/usr/local/bin/fnm"));
         paths.push(PathBuf::from("/usr/bin/fnm"));
     }
+
+    // fnm's installer puts it into one of the directories where fnm keeps its data.
+    paths.extend(fnm_dir_candidates().into_iter().map(|dir| dir.join("fnm")));
 
     paths
 }

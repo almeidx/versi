@@ -7,10 +7,17 @@ use tokio::sync::mpsc;
 
 use versi_backend::{
     BackendError, InstallProgress, InstalledVersion, RemoteVersion, ShellType, VersionManager,
-    command_output_to_result, sanitize_terminal_text,
+    command_output_to_result, env_dir, sanitize_terminal_text,
 };
 
 use crate::version::{parse_installed_versions, parse_remote_versions};
+
+/// Where nvm's installer puts it.
+pub(crate) fn install_dir() -> Option<PathBuf> {
+    env_dir("NVM_DIR")
+        .or_else(|| env_dir("XDG_CONFIG_HOME").map(|config| config.join("nvm")))
+        .or_else(|| dirs::home_dir().map(|home| home.join(".nvm")))
+}
 
 /// An nvm installation, sourced from `nvm_dir`.
 #[derive(Debug, Clone)]
@@ -22,11 +29,9 @@ impl NvmBackend {
     #[must_use]
     pub fn detect() -> Option<Self> {
         [
-            std::env::var("NVM_DIR").ok().map(PathBuf::from),
+            env_dir("NVM_DIR"),
             dirs::home_dir().map(|home| home.join(".nvm")),
-            std::env::var("XDG_CONFIG_HOME")
-                .ok()
-                .map(|xdg| PathBuf::from(xdg).join("nvm")),
+            env_dir("XDG_CONFIG_HOME").map(|config| config.join("nvm")),
         ]
         .into_iter()
         .flatten()

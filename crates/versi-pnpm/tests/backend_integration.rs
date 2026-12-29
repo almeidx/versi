@@ -10,7 +10,8 @@ async fn pnpm_install_and_uninstall_roundtrip() {
         return;
     }
 
-    let path = PnpmBackend::detect()
+    let path = PnpmBackend::find_all()
+        .next()
         .expect("pnpm integration test requires an installed pnpm")
         .path;
 

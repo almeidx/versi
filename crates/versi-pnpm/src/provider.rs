@@ -27,25 +27,26 @@ impl BackendProvider for PnpmProvider {
         "pnpm/pnpm"
     }
 
-    /// A pnpm too old for `pnpm runtime` counts as not installed.
+    /// A pnpm too old for `pnpm runtime` counts as not installed, and must not hide the one the
+    /// installer put into pnpm's home.
     async fn detect(&self) -> Option<DetectedBackend> {
-        let backend = PnpmBackend::detect()?;
-        let version = cli_version(&backend.path).await;
-        let major = version
-            .as_deref()
-            .and_then(|version| version.split('.').next()?.parse::<u32>().ok());
-        if major.is_some_and(|major| major < MIN_MAJOR) {
+        for backend in PnpmBackend::find_all() {
+            let version = cli_version(&backend.path).await;
+            let major = version
+                .as_deref()
+                .and_then(|version| version.split('.').next()?.parse::<u32>().ok());
+            if major.is_none_or(|major| major >= MIN_MAJOR) {
+                return Some(DetectedBackend {
+                    version,
+                    manager: Arc::new(backend),
+                });
+            }
             log::info!(
                 "Ignoring pnpm {version:?} at {}: `pnpm runtime` needs pnpm {MIN_MAJOR} or later",
                 backend.path.display()
             );
-            return None;
         }
-
-        Some(DetectedBackend {
-            version,
-            manager: Arc::new(backend),
-        })
+        None
     }
 
     fn default_manager(&self) -> Arc<dyn VersionManager> {
