@@ -12,11 +12,12 @@ use versi_core::{
 use crate::backend_kind::BackendKind;
 use crate::cache::CacheSnapshot;
 use crate::error::AppError;
+use crate::plan;
 use crate::version_query;
 
 use super::{
-    ContextMenu, EnvironmentState, FetchState, MenuTarget, Notice, OperationQueue, Overlay, Page,
-    RefreshSpinner, Selection, ShellSetupState,
+    ContextMenu, EnvironmentState, FetchState, MenuTarget, Notice, Operation, OperationQueue,
+    Overlay, Page, RefreshSpinner, Selection, ShellSetupState,
 };
 
 pub struct MainState {
@@ -212,6 +213,43 @@ impl MainState {
             self.search_query = query;
             self.selection.clear();
         }
+    }
+
+    /// The versions that are the default or may become it: those a failed set-default may have
+    /// made it, the default the list shows, then what the running and queued set-defaults make
+    /// it. The last set-default decides if it succeeds; if it fails, any earlier version may be
+    /// the default. An update moves along the last version here, so the default the user sees
+    /// comes after the unconfirmed ones.
+    pub fn possible_defaults(&self) -> Vec<NodeVersion> {
+        self.env
+            .unconfirmed_defaults
+            .iter()
+            .copied()
+            .chain(self.env.default_version)
+            .chain(self.operation_queue.coming_defaults())
+            .collect()
+    }
+
+    /// The steps that install `updates`, for the dialog that announces them and for running them.
+    pub fn update_steps(&self, updates: &[Update], remove_old: bool) -> Vec<Operation> {
+        plan::update_steps(
+            &self.env.installed_versions,
+            &self.possible_defaults(),
+            updates,
+            remove_old,
+        )
+    }
+
+    /// The versions "Clean Up" removes, for the dialog that lists them and for removing them.
+    pub fn cleanup(&self, older: bool, end_of_life: bool) -> Vec<NodeVersion> {
+        plan::cleanup(
+            &self.env.installed_versions,
+            &self.possible_defaults(),
+            self.available_versions.schedule.as_ref(),
+            self.today,
+            older,
+            end_of_life,
+        )
     }
 
     /// Whether the list shows search results instead of the installed versions.

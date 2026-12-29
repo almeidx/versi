@@ -68,9 +68,22 @@ fn version_lines<'a>(versions: &[NodeVersion]) -> Vec<Element<'a, Message>> {
         .collect()
 }
 
+/// What makes `version`, one of `MainState::possible_defaults`, worth keeping.
+fn default_role(state: &MainState, version: NodeVersion) -> &'static str {
+    let shown = state.env.default_version == Some(version);
+    let unconfirmed = &state.env.unconfirmed_defaults;
+    if unconfirmed.contains(&version) || (shown && !unconfirmed.is_empty()) {
+        "possibly the default version"
+    } else if shown {
+        "the default version"
+    } else {
+        "about to become the default version"
+    }
+}
+
 fn update_all(state: &MainState, remove_old: bool) -> Element<'_, Message> {
     let updates = &state.updates;
-    let steps = plan::update_steps(&state.env.installed_versions, updates, remove_old);
+    let steps = state.update_steps(updates, remove_old);
 
     let lines = updates
         .iter()
@@ -115,7 +128,11 @@ fn update_all(state: &MainState, remove_old: bool) -> Element<'_, Message> {
                 _ => None,
             })
             .collect();
-        content = content.push(muted(format!("Removes {}.", removed.join(", "))));
+        content = content.push(muted(if removed.is_empty() {
+            "Nothing to remove.".to_string()
+        } else {
+            format!("Removes {}.", removed.join(", "))
+        }));
     }
 
     content
@@ -129,13 +146,7 @@ fn update_all(state: &MainState, remove_old: bool) -> Element<'_, Message> {
 }
 
 fn clean_up(state: &MainState, older: bool, end_of_life: bool) -> Element<'_, Message> {
-    let versions = plan::cleanup(
-        &state.env.installed_versions,
-        state.available_versions.schedule.as_ref(),
-        state.today,
-        older,
-        end_of_life,
-    );
+    let versions = state.cleanup(older, end_of_life);
 
     let mut content = column![
         title("Clean up installed versions"),
@@ -162,10 +173,17 @@ fn clean_up(state: &MainState, older: bool, end_of_life: bool) -> Element<'_, Me
             )))
             .push(list(version_lines(&versions)));
     }
-    if let Some(default) = state.env.default_version {
-        content = content.push(muted(format!(
-            "The default version ({default}) is always kept."
-        )));
+    let defaults = state.possible_defaults();
+    let kept: Vec<String> = state
+        .env
+        .installed_versions
+        .iter()
+        .map(|installed| installed.version)
+        .filter(|version| defaults.contains(version))
+        .map(|version| format!("{version} ({})", default_role(state, version)))
+        .collect();
+    if !kept.is_empty() {
+        content = content.push(muted(format!("Always kept: {}.", kept.join(", "))));
     }
 
     content
@@ -184,11 +202,21 @@ fn confirm_remove<'a>(
     versions: &[NodeVersion],
 ) -> Element<'a, Message> {
     let mut content = column![title(heading)].spacing(10);
-    if let Some(default) = state.env.default_version
-        && versions.contains(&default)
-    {
+    let defaults = state.possible_defaults();
+    let named: Vec<String> = versions
+        .iter()
+        .filter(|version| defaults.contains(version))
+        .map(|version| format!("{version} is {}.", default_role(state, *version)))
+        .collect();
+    if !named.is_empty() {
+        let leaves = if defaults.len() > 1 {
+            "can leave"
+        } else {
+            "leaves"
+        };
         content = content.push(text(format!(
-            "{default} is your default version. Removing it leaves no default set."
+            "{} This {leaves} no default set.",
+            named.join(" ")
         )));
     }
     content

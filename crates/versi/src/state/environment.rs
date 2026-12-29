@@ -11,20 +11,42 @@ pub struct EnvironmentState {
     pub installed_versions: Vec<InstalledVersion>,
     pub installed_set: HashSet<NodeVersion>,
     pub default_version: Option<NodeVersion>,
+    /// Versions that may be the default instead of `default_version`: making them the default was
+    /// reported as failed, but it can have taken effect, as when it ran into the time limit.
+    pub unconfirmed_defaults: Vec<NodeVersion>,
     /// Majors whose versions the list hides.
     pub collapsed: HashSet<u32>,
     pub load: FetchState,
 }
 
 impl EnvironmentState {
-    /// Replaces the installed versions. A major that is gone is expanded if it comes back.
+    /// Replaces the installed versions with those a reload found, which settles what the default
+    /// is. A major that is gone is expanded if it comes back.
     pub fn update_versions(&mut self, mut versions: Vec<InstalledVersion>) {
         versions.sort_by_key(|installed| std::cmp::Reverse(installed.version));
         self.default_version = versions.iter().find(|v| v.is_default).map(|v| v.version);
+        self.unconfirmed_defaults.clear();
         self.installed_set = versions.iter().map(|v| v.version).collect();
         self.collapsed
             .retain(|major| versions.iter().any(|v| v.version.major == *major));
         self.installed_versions = versions;
+    }
+
+    /// Records that `version` has become the default, ahead of the reload that will show it.
+    pub fn set_default(&mut self, version: NodeVersion) {
+        self.default_version = Some(version);
+        self.unconfirmed_defaults.clear();
+        for installed in &mut self.installed_versions {
+            installed.is_default = installed.version == version;
+        }
+    }
+
+    /// Records that making `version` the default failed. Start a reload right after: it supersedes
+    /// one in flight, which may have looked too early, so the next to succeed settles the default.
+    pub fn set_default_failed(&mut self, version: NodeVersion) {
+        if self.default_version != Some(version) {
+            self.unconfirmed_defaults.push(version);
+        }
     }
 
     /// The installed versions of each major, newest major first.

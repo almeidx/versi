@@ -136,6 +136,14 @@ impl OperationQueue {
             .any(|step| step.operation.version() == version)
     }
 
+    /// The versions that the running and queued set-defaults will make the default, in order.
+    pub fn coming_defaults(&self) -> impl Iterator<Item = NodeVersion> {
+        self.steps().filter_map(|step| match step.operation {
+            Operation::SetDefault { version } => Some(version),
+            _ => None,
+        })
+    }
+
     pub fn running(&self) -> impl Iterator<Item = Operation> {
         self.running_steps().map(|step| step.operation)
     }
@@ -262,9 +270,17 @@ impl OperationQueue {
         }
     }
 
-    /// Queues `operation`, or adds `claim` to it when it is already queued or running.
+    /// Queues `operation`, or adds `claim` to it when it is already queued or running. The last
+    /// set-default decides the default, so one that another follows is queued again.
     fn claim(&mut self, operation: Operation, claim: Claim) {
-        if let Some((_, held)) = self.claims_mut().find(|(other, _)| *other == operation) {
+        let overridden = matches!(operation, Operation::SetDefault { version }
+            if self.coming_defaults().last() != Some(version));
+        if !overridden
+            && let Some((_, held)) = self
+                .claims_mut()
+                .filter(|(other, _)| *other == operation)
+                .last()
+        {
             if *held != claim {
                 *held = Claim::Both;
             }

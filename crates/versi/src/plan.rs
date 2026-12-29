@@ -67,8 +67,12 @@ pub fn updates(
 
 /// Installs every update, moves the default along when it was the version being replaced, and
 /// optionally uninstalls everything older than the new version in the updated majors.
+/// `defaults` is `MainState::possible_defaults`: the last one is what moves along, and any other
+/// stays installed. A default already on its way to the new version still counts as moving, so
+/// that asking for the same update twice plans the same steps.
 pub fn update_steps(
     installed: &[InstalledVersion],
+    defaults: &[NodeVersion],
     updates: &[Update],
     remove_old: bool,
 ) -> Vec<Operation> {
@@ -78,40 +82,40 @@ pub fn update_steps(
         .collect();
 
     let moved_default = updates.iter().find(|update| {
-        installed
-            .iter()
-            .any(|version| version.is_default && version.version == update.from)
+        defaults
+            .last()
+            .is_some_and(|default| *default == update.from || *default == update.to)
     });
     if let Some(update) = moved_default {
         steps.push(Operation::SetDefault { version: update.to });
     }
 
     if remove_old {
-        let keeps_default = |version: &InstalledVersion| {
-            version.is_default && moved_default.is_none_or(|update| update.from != version.version)
+        let keeps_default = |version: &NodeVersion| {
+            defaults.contains(version) && moved_default.is_none_or(|update| update.from != *version)
         };
         steps.extend(
             installed
                 .iter()
+                .map(|version| version.version)
                 .filter(|version| {
                     updates
                         .iter()
-                        .any(|update| update.to.major == version.version.major)
+                        .any(|update| update.to.major == version.major)
                         && !keeps_default(version)
                 })
-                .map(|version| Operation::Uninstall {
-                    version: version.version,
-                }),
+                .map(|version| Operation::Uninstall { version }),
         );
     }
 
     steps
 }
 
-/// Installed versions "Clean Up" would remove on `today`, newest first. The default version
-/// always stays.
+/// Installed versions "Clean Up" would remove on `today`, newest first. `defaults`, which is
+/// `MainState::possible_defaults`, always stay.
 pub fn cleanup(
     installed: &[InstalledVersion],
+    defaults: &[NodeVersion],
     schedule: Option<&ReleaseSchedule>,
     today: NaiveDate,
     older: bool,
@@ -120,8 +124,8 @@ pub fn cleanup(
     let newest = newest_per_major(installed);
     let mut versions: Vec<NodeVersion> = installed
         .iter()
-        .filter(|version| !version.is_default)
         .map(|version| version.version)
+        .filter(|version| !defaults.contains(version))
         .filter(|version| {
             (older && !newest.contains(version))
                 || (end_of_life && phase(schedule, version.major, today) == Some(Phase::EndOfLife))
@@ -250,6 +254,7 @@ mod tests {
 
         let following = update_steps(
             &[installed("v22.3.0", true), installed("v22.1.0", false)],
+            &[version("v22.3.0")],
             &updates,
             false,
         );
@@ -267,6 +272,7 @@ mod tests {
 
         let pinned = update_steps(
             &[installed("v22.3.0", false), installed("v22.1.0", true)],
+            &[version("v22.1.0")],
             &updates,
             false,
         );
@@ -290,7 +296,7 @@ mod tests {
             to: version("v22.8.0"),
         }];
 
-        let steps = update_steps(&installed, &updates, true);
+        let steps = update_steps(&installed, &[version("v22.1.0")], &updates, true);
 
         assert_eq!(
             steps,
@@ -314,8 +320,16 @@ mod tests {
             installed("v16.20.0", false),
         ];
         let schedule = schedule_with_eol_major(16);
-        let cleanup =
-            |older, end_of_life| cleanup(&installed, Some(&schedule), today(), older, end_of_life);
+        let cleanup = |older, end_of_life| {
+            cleanup(
+                &installed,
+                &[version("v22.0.0")],
+                Some(&schedule),
+                today(),
+                older,
+                end_of_life,
+            )
+        };
 
         assert_eq!(cleanup(true, false), vec![version("v22.1.0")]);
         assert_eq!(cleanup(false, true), vec![version("v16.20.0")]);
