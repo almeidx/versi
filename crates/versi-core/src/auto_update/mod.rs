@@ -8,7 +8,7 @@ use log::info;
 use thiserror::Error;
 use tokio::sync::mpsc;
 
-pub use apply::{cleanup_leftovers, restart_app};
+pub use apply::{RESTARTED_ARG, cleanup_leftovers, restart_app};
 
 use crate::update::UpdateDownload;
 
@@ -104,4 +104,27 @@ pub async fn download_and_apply(
 
     let _ = progress.send(UpdateProgress::Applying).await;
     apply::apply_update(&extract_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{RESTARTED_ARG, apply};
+
+    #[test]
+    fn a_restart_tells_the_new_process_that_it_is_a_successor() {
+        let command = apply::restart_command(Path::new("/Applications/Versi.app"));
+        let args: Vec<_> = command.get_args().collect();
+
+        if cfg!(target_os = "macos") {
+            // `open` keeps for itself whatever comes before `--args`.
+            assert_eq!(
+                args,
+                ["-n", "/Applications/Versi.app", "--args", RESTARTED_ARG]
+            );
+        } else {
+            assert_eq!(args, [RESTARTED_ARG]);
+        }
+    }
 }

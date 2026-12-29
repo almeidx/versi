@@ -35,12 +35,15 @@ fn main() -> iced::Result {
         std::process::exit(1);
     }
 
+    let launch = single_instance::Launch::from_args(std::env::args_os());
     let _instance_guard =
-        match single_instance::SingleInstance::acquire(&paths.instance_lock_file()) {
+        match single_instance::SingleInstance::acquire(&paths.instance_lock_file(), launch) {
             Ok(guard) => guard,
             Err(single_instance::AcquireError::AlreadyRunning) => return Ok(()),
             Err(error) => {
-                eprintln!("Error: failed to acquire single-instance lock: {error}");
+                let message = format!("failed to acquire single-instance lock: {error}");
+                eprintln!("Error: {message}");
+                logging::append_error(&paths.log_file(), &message);
                 std::process::exit(1);
             }
         };

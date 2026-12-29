@@ -80,6 +80,15 @@ pub fn init_logging(log_path: &Path, debug_enabled: bool) {
     );
 }
 
+/// Records why Versi could not start, whether or not debug logging is on: a desktop launch shows
+/// no stderr. Only appends, as the instance that holds the lock may be writing to the same log.
+pub fn append_error(log_path: &Path, message: &str) {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    if let Ok(mut file) = LogFile::open_append(log_path) {
+        let _ = file.write_all(format!("{now} [ERROR] {message}\n").as_bytes());
+    }
+}
+
 pub fn set_logging_enabled(enabled: bool) {
     log::set_max_level(if enabled {
         LevelFilter::Debug
@@ -92,7 +101,7 @@ pub fn set_logging_enabled(enabled: bool) {
 mod tests {
     use std::io::Write as _;
 
-    use super::{LogFile, trim_log_file_if_oversized};
+    use super::{LogFile, append_error, trim_log_file_if_oversized};
 
     #[test]
     fn log_file_is_recreated_after_deletion() {
@@ -105,6 +114,24 @@ mod tests {
         log_file.write_all(b"second line\n").unwrap();
 
         assert_eq!(std::fs::read_to_string(&log_path).unwrap(), "second line\n");
+    }
+
+    #[test]
+    fn a_failed_start_adds_to_the_log_of_the_running_instance() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let log_path = temp_dir.path().join("debug.log");
+        let mut running = LogFile::open(log_path.clone()).unwrap();
+
+        running.write_all(b"before\n").unwrap();
+        append_error(&log_path, "no lock");
+        running.write_all(b"after\n").unwrap();
+
+        let log = std::fs::read_to_string(&log_path).unwrap();
+        let lines: Vec<_> = log.lines().collect();
+        assert!(
+            matches!(lines[..], ["before", error, "after"] if error.ends_with("no lock")),
+            "{log}"
+        );
     }
 
     #[test]

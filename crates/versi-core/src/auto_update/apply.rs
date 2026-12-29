@@ -203,6 +203,9 @@ pub(super) fn apply_update(_extract_dir: &Path) -> Result<(), AutoUpdateError> {
     ))
 }
 
+/// Tells the process started by [`restart_app`] that it replaces one that is still exiting.
+pub const RESTARTED_ARG: &str = "--restarted";
+
 #[cfg(target_os = "macos")]
 /// Restart the current application bundle.
 ///
@@ -210,11 +213,20 @@ pub(super) fn apply_update(_extract_dir: &Path) -> Result<(), AutoUpdateError> {
 /// Returns an error if the running app bundle cannot be located or reopened.
 pub fn restart_app() -> Result<(), AutoUpdateError> {
     let bundle = current_app_bundle()?;
-    std::process::Command::new("open")
-        .args(["-n", &bundle.to_string_lossy()])
+    restart_command(&bundle)
         .spawn()
         .map_err(|error| AutoUpdateError::io("failed to restart app", error))?;
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn restart_command(bundle: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("open");
+    command
+        .arg("-n")
+        .arg(bundle)
+        .args(["--args", RESTARTED_ARG]);
+    command
 }
 
 #[cfg(target_os = "linux")]
@@ -226,10 +238,17 @@ pub fn restart_app() -> Result<(), AutoUpdateError> {
 pub fn restart_app() -> Result<(), AutoUpdateError> {
     let exe = std::env::current_exe()
         .map_err(|error| AutoUpdateError::io("failed to get current executable", error))?;
-    std::process::Command::new(exe)
+    restart_command(&exe)
         .spawn()
         .map_err(|error| AutoUpdateError::io("failed to restart app", error))?;
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn restart_command(exe: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(exe);
+    command.arg(RESTARTED_ARG);
+    command
 }
 
 /// Remove what an earlier update left behind: the replaced and staged macOS bundles and the
