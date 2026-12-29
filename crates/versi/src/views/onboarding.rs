@@ -6,7 +6,7 @@ use iced::{Alignment, Element, Length};
 use crate::backend_kind::BackendKind;
 use crate::icon;
 use crate::message::Message;
-use crate::state::{OnboardingState, OnboardingStep};
+use crate::state::{BackendInstall, OnboardingState, OnboardingStep};
 use crate::theme;
 
 use super::widgets::{dialog_button, fill, heading, horizontal_line, muted};
@@ -15,9 +15,10 @@ use super::widgets::{dialog_button, fill, heading, horizontal_line, muted};
 /// otherwise.
 pub fn view(state: &OnboardingState, preferred: Option<BackendKind>) -> Element<'_, Message> {
     let backend = preferred.unwrap_or(BackendKind::DEFAULT);
-    let position = state.step.position() + 1;
+    let step = state.step();
+    let position = step.position() + 1;
 
-    let (title, body): (String, Element<Message>) = match state.step {
+    let (title, body): (String, Element<Message>) = match step {
         OnboardingStep::Welcome => (
             "Welcome to Versi".to_string(),
             column![
@@ -32,21 +33,7 @@ pub fn view(state: &OnboardingState, preferred: Option<BackendKind>) -> Element<
         OnboardingStep::ConfigureShell => ("Set up your shell".to_string(), configure_shell(state, backend)),
     };
 
-    let can_continue = match state.step {
-        OnboardingStep::Welcome => true,
-        OnboardingStep::SelectBackend => preferred.is_some(),
-        OnboardingStep::InstallBackend => {
-            !state.backend_installing
-                && !state.confirming_unsafe_install
-                && state.install_error.is_none()
-        }
-        OnboardingStep::ConfigureShell => state
-            .shells
-            .shells()
-            .iter()
-            .any(|shell| shell.status.works()),
-    };
-    let next_label = if state.step == OnboardingStep::ConfigureShell {
+    let next_label = if step == OnboardingStep::ConfigureShell {
         "Finish"
     } else {
         "Continue"
@@ -57,12 +44,14 @@ pub fn view(state: &OnboardingState, preferred: Option<BackendKind>) -> Element<
         fill(),
         dialog_button(
             "Back",
-            state.step.previous().map(|_| Message::OnboardingBack),
+            state.previous_step().map(|_| Message::OnboardingBack),
             theme::push
         ),
         dialog_button(
             next_label,
-            can_continue.then_some(Message::OnboardingNext),
+            state
+                .can_continue(preferred)
+                .then_some(Message::OnboardingNext),
             theme::primary,
         ),
     ]
@@ -115,46 +104,47 @@ fn install_backend(state: &OnboardingState, backend: BackendKind) -> Element<'_,
     ))]
     .spacing(10);
 
-    if state.backend_installing {
-        content = content.push(muted(format!("Installing {backend}…")));
-    } else if state.confirming_unsafe_install {
-        content = content
-            .push(
-                text("The installer is downloaded without checksum verification. Continue only if you trust the source.")
-                    .style(theme::danger_text),
-            )
-            .push(
-                row![
-                    dialog_button(
-                        "Cancel",
-                        Some(Message::OnboardingCancelInstallBackend),
-                        theme::push,
-                    ),
-                    dialog_button(
-                        "Install Anyway",
-                        Some(Message::OnboardingConfirmInstallBackend),
-                        theme::destructive,
-                    ),
-                ]
-                .spacing(8),
-            );
-    } else {
-        if let Some(error) = &state.install_error {
-            content = content
-                .push(text(format!("Installation failed: {error}")).style(theme::danger_text));
+    match state.install() {
+        BackendInstall::Running => {
+            content = content.push(muted(format!("Installing {backend}…")));
         }
-        let label = if state.install_error.is_some() {
-            "Retry".to_string()
-        } else {
-            format!("Install {backend}")
-        };
-        content = content
-            .push(dialog_button(
-                label,
-                Some(Message::OnboardingInstallBackend),
-                theme::primary,
-            ))
-            .push(muted("Installer downloads are not checksum-verified."));
+        BackendInstall::Confirming { .. } => {
+            content = content
+                .push(
+                    text("The installer is downloaded without checksum verification. Continue only if you trust the source.")
+                        .style(theme::danger_text),
+                )
+                .push(
+                    row![
+                        dialog_button(
+                            "Cancel",
+                            Some(Message::OnboardingCancelInstallBackend),
+                            theme::push,
+                        ),
+                        dialog_button(
+                            "Install Anyway",
+                            Some(Message::OnboardingConfirmInstallBackend),
+                            theme::destructive,
+                        ),
+                    ]
+                    .spacing(8),
+                );
+        }
+        install @ (BackendInstall::Idle | BackendInstall::Failed(_)) => {
+            let mut label = format!("Install {backend}");
+            if let BackendInstall::Failed(error) = install {
+                content = content
+                    .push(text(format!("Installation failed: {error}")).style(theme::danger_text));
+                label = "Retry".to_string();
+            }
+            content = content
+                .push(dialog_button(
+                    label,
+                    Some(Message::OnboardingInstallBackend),
+                    theme::primary,
+                ))
+                .push(muted("Installer downloads are not checksum-verified."));
+        }
     }
 
     content.into()
@@ -180,6 +170,9 @@ fn configure_shell(state: &OnboardingState, backend: BackendKind) -> Element<'_,
             .spacing(12)
             .align_y(Alignment::Center),
         );
+    }
+    if state.no_shell_can_be_set_up() {
+        content = content.push(muted("No shell is set up, but you can finish without one."));
     }
     content.into()
 }

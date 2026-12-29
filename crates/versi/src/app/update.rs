@@ -211,22 +211,19 @@ impl Versi {
             Message::ShellConfigWritten(result) => self.handle_shell_config_written(result),
 
             Message::OnboardingNext => self.handle_onboarding_next(),
-            Message::OnboardingBack => {
-                self.handle_onboarding_back();
-                Task::none()
-            }
+            Message::OnboardingBack => self.with_onboarding(OnboardingState::go_back),
             Message::OnboardingSelectBackend(kind) => {
                 self.handle_onboarding_select_backend(kind);
                 Task::none()
             }
             Message::OnboardingInstallBackend => {
-                self.with_onboarding(|state| state.confirming_unsafe_install = true)
+                self.with_onboarding(OnboardingState::request_install)
             }
             Message::OnboardingConfirmInstallBackend => {
                 self.handle_onboarding_confirm_install_backend()
             }
             Message::OnboardingCancelInstallBackend => {
-                self.with_onboarding(|state| state.confirming_unsafe_install = false)
+                self.with_onboarding(OnboardingState::cancel_install)
             }
             Message::OnboardingBackendInstallResult(result) => {
                 self.handle_onboarding_backend_install_result(result)
