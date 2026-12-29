@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
 
 use chrono::NaiveDate;
 use versi_backend::{DetectedBackend, InstallProgress, NodeVersion, RemoteVersion, VersionManager};
@@ -17,7 +16,7 @@ use crate::version_query;
 
 use super::{
     Batch, ContextMenu, EnvironmentState, FetchState, Modal, Notice, OperationQueue, Page,
-    RefreshSpinner, ShellSetupState,
+    RefreshSpinner, Selection, ShellSetupState,
 };
 
 pub struct MainState {
@@ -51,10 +50,7 @@ pub struct MainState {
     pub page: Page,
     pub shells: ShellSetupState,
     pub log_file_size: Option<u64>,
-    /// The version keyboard actions and the row highlight apply to.
-    pub selected: Option<NodeVersion>,
-    /// When `selected` was last clicked; a second click soon after opens its details.
-    pub selected_at: Option<Instant>,
+    pub selection: Selection,
     pub refresh_spinner: RefreshSpinner,
     pub context_menu: Option<ContextMenu>,
     pub cursor_position: iced::Point,
@@ -98,7 +94,7 @@ impl std::fmt::Debug for MainState {
             .field("modal", &self.modal)
             .field("search_query", &self.search_query)
             .field("page", &self.page)
-            .field("selected", &self.selected)
+            .field("selection", &self.selection)
             .finish_non_exhaustive()
     }
 }
@@ -137,8 +133,7 @@ impl MainState {
             page: Page::default(),
             shells: ShellSetupState::default(),
             log_file_size: None,
-            selected: None,
-            selected_at: None,
+            selection: Selection::default(),
             refresh_spinner: RefreshSpinner::default(),
             context_menu: None,
             cursor_position: iced::Point::ORIGIN,
@@ -192,9 +187,25 @@ impl MainState {
             .find(|update| update.to.major == major)
     }
 
+    /// Changing the query drops the selection, so the arrow keys start over in the new list.
+    pub fn set_search_query(&mut self, query: String) {
+        if self.search_query != query {
+            self.search_query = query;
+            self.selection.clear();
+        }
+    }
+
     /// Whether the list shows search results instead of the installed versions.
     pub fn is_searching(&self) -> bool {
         !self.search_query.trim().is_empty()
+    }
+
+    /// The selected version while the list shows it. One that a collapsed group or a filter
+    /// hides, or that is gone, does not count until its row is back.
+    pub fn selected_version(&self) -> Option<NodeVersion> {
+        self.visible_versions()
+            .into_iter()
+            .find(|version| self.selection.is_on(*version))
     }
 
     /// The versions the list currently shows, top to bottom.
@@ -204,6 +215,9 @@ impl MainState {
                 .into_iter()
                 .map(|remote| remote.version)
                 .collect()
+        } else if self.env.load.error.is_some() {
+            // The error takes the place of the list.
+            Vec::new()
         } else {
             self.env
                 .groups()
