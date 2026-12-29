@@ -4,7 +4,7 @@ use log::{debug, info};
 use crate::backend_kind::BackendKind;
 use crate::cache::CacheSnapshot;
 use crate::message::{InitResult, Message};
-use crate::state::{AppState, MainState, OnboardingState};
+use crate::state::{AppState, MainState};
 
 use super::Versi;
 
@@ -12,7 +12,7 @@ impl Versi {
     pub(super) fn handle_initialized(&mut self, result: InitResult) -> Task<Message> {
         let Some((kind, backend)) = result.backend else {
             info!("No backend found, entering onboarding flow");
-            self.state = AppState::Onboarding(OnboardingState::default());
+            self.state = AppState::Onboarding(Box::default());
             self.refresh_derived();
             return Task::none();
         };

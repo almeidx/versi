@@ -199,13 +199,21 @@ impl Versi {
             Message::LogFileStatsLoaded(size) => self.with_main(|state| state.log_file_size = size),
 
             Message::ShellFlagToggled(key, value) => self.handle_shell_flag_toggled(key, value),
-            Message::ShellSetupChecked(results) => {
-                self.handle_shell_setup_checked(results);
+            Message::ShellSetupChecked {
+                backend,
+                request_seq,
+                results,
+            } => {
+                self.handle_shell_setup_checked(backend, request_seq, results);
                 Task::none()
             }
             Message::ConfigureShell(shell_type) => self.handle_configure_shell(shell_type),
-            Message::ShellConfigured(shell_type, result) => {
-                self.handle_shell_configured(shell_type, result);
+            Message::ShellConfigured {
+                backend,
+                shell_type,
+                result,
+            } => {
+                self.handle_shell_configured(backend, shell_type, result);
                 Task::none()
             }
 

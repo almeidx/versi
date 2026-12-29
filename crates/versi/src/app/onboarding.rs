@@ -5,7 +5,7 @@ use iced::Task;
 use crate::backend_kind::BackendKind;
 use crate::error::AppError;
 use crate::message::Message;
-use crate::state::{AppState, OnboardingStep};
+use crate::state::{AppState, OnboardingStep, ShellSetupState};
 
 use super::Versi;
 
@@ -40,6 +40,12 @@ impl Versi {
     }
 
     pub(super) fn handle_onboarding_select_backend(&mut self, kind: BackendKind) {
+        if self.backend_kind() != kind
+            && let AppState::Onboarding(state) = &mut self.state
+        {
+            // What is known about the shells is about the backend chosen before.
+            state.shells = ShellSetupState::default();
+        }
         self.settings.preferred_backend = Some(kind);
         self.save_settings();
     }

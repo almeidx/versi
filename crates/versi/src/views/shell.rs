@@ -11,11 +11,7 @@ use crate::theme;
 use super::widgets::{muted, push};
 
 pub fn status(shell: &ShellSetup) -> Element<'_, Message> {
-    if shell.configuring {
-        return muted("Configuring…").into();
-    }
-
-    let problem = match &shell.status {
+    let status = match &shell.status {
         ShellStatus::Configured => {
             return row![
                 icon::check(12.0).style(theme::icon_success),
@@ -26,23 +22,23 @@ pub fn status(shell: &ShellSetup) -> Element<'_, Message> {
             .into();
         }
         ShellStatus::FunctionalButNotInConfig => {
-            return text("Working (set up outside Versi)")
-                .style(theme::success_text)
-                .into();
+            text("Working (set up outside Versi)").style(theme::success_text)
         }
         ShellStatus::NoConfigFile => muted("No config file"),
-        ShellStatus::Unsupported => {
-            return muted("Not available with this version manager").into();
-        }
+        ShellStatus::Unsupported => muted("Not available with this version manager"),
         ShellStatus::NotConfigured => text("Not configured").style(theme::warning_text),
         ShellStatus::CheckFailed => text("Could not check").style(theme::warning_text),
+        ShellStatus::Configuring => muted("Configuring…"),
         ShellStatus::ConfigureFailed(error) => {
             text(format!("Failed: {error}")).style(theme::danger_text)
         }
     };
+    if !shell.status.can_configure() {
+        return status.into();
+    }
 
     row![
-        problem,
+        status,
         push("Configure", Some(Message::ConfigureShell(shell.shell_type))),
     ]
     .spacing(12)

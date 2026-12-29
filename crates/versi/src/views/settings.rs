@@ -166,12 +166,12 @@ fn shell<'a>(state: &'a MainState, settings: &'a AppSettings) -> Element<'a, Mes
         .collect();
 
     let shells = &state.shells;
-    if shells.checking {
+    if shells.is_checking() {
         fields.push(field("Shells", muted("Checking shell configuration…")));
-    } else if shells.shells.is_empty() {
+    } else if shells.shells().is_empty() {
         fields.push(field("Shells", muted("No shells detected")));
     } else {
-        for shell in &shells.shells {
+        for shell in shells.shells() {
             fields.push(field(shell.shell_type.name(), super::shell::status(shell)));
         }
     }
