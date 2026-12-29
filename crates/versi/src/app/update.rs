@@ -785,7 +785,7 @@ mod tests {
         let queue = &app.main_state().operation_queue;
         assert_eq!(
             queue.active_operation_for(version),
-            Some(&Operation::Uninstall { version })
+            Some(Operation::Uninstall { version })
         );
     }
 
@@ -847,7 +847,7 @@ mod tests {
         let queue = &app.main_state().operation_queue;
         assert_eq!(
             queue.active_operation_for(version),
-            Some(&Operation::Install { version })
+            Some(Operation::Install { version })
         );
     }
 

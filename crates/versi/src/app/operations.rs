@@ -171,14 +171,10 @@ impl Versi {
         let AppState::Main(state) = &mut self.state else {
             return Vec::new();
         };
-        let steps: Vec<Operation> = steps
-            .into_iter()
-            .filter(|step| !state.operation_queue.contains(step))
-            .collect();
-        for step in &steps {
-            state.operation_queue.enqueue(*step);
-        }
         steps
+            .into_iter()
+            .filter(|step| state.operation_queue.enqueue(*step))
+            .collect()
     }
 
     fn start_next_operations(&mut self) -> Task<Message> {
@@ -199,10 +195,10 @@ impl Versi {
         version: NodeVersion,
         progress: versi_backend::InstallProgress,
     ) {
-        if let AppState::Main(state) = &mut self.state
-            && state.operation_queue.has_active_install(version)
-        {
-            state.install_progress.insert(version, progress);
+        if let AppState::Main(state) = &mut self.state {
+            state
+                .operation_queue
+                .set_install_progress(version, progress);
         }
     }
 
@@ -213,13 +209,13 @@ impl Versi {
         result: Result<(), AppError>,
     ) -> Task<Message> {
         if let AppState::Main(state) = &mut self.state {
-            state.operation_queue.complete(&operation);
-            state.install_progress.remove(&operation.version());
-
-            let in_batch = state
-                .batch
-                .as_mut()
-                .is_some_and(|batch| batch.finish(&operation));
+            // Only a running operation can be the batch's step. A report left over from before a
+            // backend switch counts only if this queue is running the same operation again.
+            let in_batch = state.operation_queue.complete(&operation)
+                && state
+                    .batch
+                    .as_mut()
+                    .is_some_and(|batch| batch.finish(&operation));
             let skipped = if in_batch && result.is_err() {
                 state.cancel_batch()
             } else {
@@ -400,12 +396,12 @@ mod tests {
         let _ = app.handle_operation_complete(Operation::Install { version: new }, Ok(()));
         assert_eq!(
             app.main_state().operation_queue.active_operation_for(new),
-            Some(&Operation::SetDefault { version: new })
+            Some(Operation::SetDefault { version: new })
         );
         let _ = app.handle_operation_complete(Operation::SetDefault { version: new }, Ok(()));
         assert_eq!(
             app.main_state().operation_queue.active_operation_for(old),
-            Some(&Operation::Uninstall { version: old })
+            Some(Operation::Uninstall { version: old })
         );
         let _ = app.handle_operation_complete(Operation::Uninstall { version: old }, Ok(()));
 
@@ -431,9 +427,45 @@ mod tests {
         let state = app.main_state();
         assert!(state.batch.is_none());
         let queue = &state.operation_queue;
-        assert!(queue.has_active_install(new));
+        assert_eq!(
+            queue.active_operation_for(new),
+            Some(Operation::Install { version: new })
+        );
         assert!(queue.contains(&Operation::Uninstall { version: other }));
         assert!(!queue.contains(&Operation::Uninstall { version: old }));
+    }
+
+    #[test]
+    fn a_failure_from_before_a_backend_switch_leaves_the_batch_alone() {
+        let mut app = test_app();
+        let first = Operation::Uninstall {
+            version: version("v18.0.0"),
+        };
+        let second = Operation::Uninstall {
+            version: version("v20.0.0"),
+        };
+        let _ = app.run_batch("Removing", vec![first, second]);
+
+        let _ = app.handle_operation_complete(second, failure());
+
+        let state = app.main_state();
+        assert_eq!(state.batch.as_ref().map(Batch::done), Some(0));
+        assert!(state.operation_queue.contains(&second));
+        assert_eq!(state.notices.len(), 1);
+    }
+
+    #[test]
+    fn an_install_keeps_its_progress_when_another_operation_on_its_version_ends() {
+        let mut app = test_app();
+        let version = version("v22.8.0");
+        let progress = versi_backend::InstallProgress::Extracting;
+        let _ = app.handle_start_install(version);
+        app.handle_install_progress(version, progress);
+
+        let _ = app.handle_operation_complete(Operation::SetDefault { version }, Ok(()));
+
+        let queue = &app.main_state().operation_queue;
+        assert_eq!(queue.install_progress(version), Some(&progress));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use iced::widget::{
     Space, button, column, container, mouse_area, progress_bar, row, stack, svg, text,
 };
 use iced::{Alignment, Element, Length, Theme};
-use versi_backend::{InstallProgress, NodeVersion};
+use versi_backend::InstallProgress;
 use versi_core::AppPaths;
 use versi_core::auto_update::UpdateProgress;
 
@@ -254,7 +254,7 @@ fn activity<'a>(
     let current = queue
         .running()
         .next()
-        .map(|operation| operation_text(operation, &state.install_progress));
+        .map(|operation| operation_text(operation, queue.install_progress(operation.version())));
 
     if let Some(batch) = &state.batch {
         bar = bar.push(muted(format!(
@@ -289,16 +289,11 @@ fn activity<'a>(
     bar
 }
 
-fn operation_text(
-    operation: &Operation,
-    progress: &std::collections::HashMap<NodeVersion, InstallProgress>,
-) -> String {
+fn operation_text(operation: Operation, progress: Option<&InstallProgress>) -> String {
     match operation {
         Operation::Install { version } => {
-            format!(
-                "Installing {version} — {}",
-                install_progress_text(progress.get(version))
-            )
+            let progress = install_progress_text(progress);
+            format!("Installing {version} — {progress}")
         }
         Operation::Uninstall { version } => format!("Uninstalling {version}…"),
         Operation::SetDefault { version } => format!("Setting {version} as default…"),

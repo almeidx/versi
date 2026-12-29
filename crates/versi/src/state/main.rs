@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::NaiveDate;
-use versi_backend::{DetectedBackend, InstallProgress, NodeVersion, RemoteVersion, VersionManager};
+use versi_backend::{DetectedBackend, NodeVersion, RemoteVersion, VersionManager};
 use versi_core::auto_update::UpdateProgress;
 use versi_core::{
     AppUpdate, BackendUpdate, CachedPreparedAdvisory, ReleaseSchedule, SecurityAdvisory,
@@ -35,7 +35,6 @@ pub struct MainState {
     pub security_findings: HashMap<NodeVersion, VersionSecurityFinding>,
     pub operation_queue: OperationQueue,
     pub batch: Option<Batch>,
-    pub install_progress: HashMap<NodeVersion, InstallProgress>,
     pub notices: Vec<Notice>,
     next_notice_id: usize,
     pub overlay: Option<Overlay>,
@@ -117,7 +116,6 @@ impl MainState {
             security_findings: HashMap::new(),
             operation_queue: OperationQueue::default(),
             batch: None,
-            install_progress: HashMap::new(),
             notices: Vec::new(),
             next_notice_id: 0,
             overlay: None,
