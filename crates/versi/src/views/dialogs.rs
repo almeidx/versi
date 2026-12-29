@@ -12,7 +12,7 @@ use crate::{plan, theme};
 
 use super::widgets::{self, dialog_button, fill, gap, heading, muted};
 
-pub fn overlay<'a>(state: &'a MainState, modal: &'a Modal) -> Element<'a, Message> {
+pub fn view<'a>(state: &'a MainState, modal: &'a Modal) -> Element<'a, Message> {
     let content = match modal {
         Modal::UpdateAll { remove_old } => update_all(state, *remove_old),
         Modal::CleanUp { older, end_of_life } => clean_up(state, *older, *end_of_life),

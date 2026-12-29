@@ -3,9 +3,7 @@ use std::time::Duration;
 use iced::Task;
 
 use crate::message::Message;
-use crate::state::{
-    AppState, AppUpdateState, ContextMenu, Modal, OnboardingState, Page, RemoteKind,
-};
+use crate::state::{AppState, AppUpdateState, Modal, OnboardingState, Overlay, Page, RemoteKind};
 
 use super::{Versi, platform};
 
@@ -17,10 +15,11 @@ const SECURITY_ADVISORY_CHECK_INTERVAL: Duration = Duration::from_hours(24);
 impl Versi {
     #[allow(clippy::too_many_lines)]
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // This is also all that `CloseContextMenu` does.
         if message.closes_context_menu()
             && let AppState::Main(state) = &mut self.state
         {
-            state.context_menu = None;
+            state.close_menu();
         }
 
         match message {
@@ -57,7 +56,7 @@ impl Versi {
             }),
             Message::SelectVersion(version) => self.with_main(|state| {
                 if state.selection.click(version) {
-                    state.modal = Some(Modal::VersionDetail(version));
+                    state.overlay = Some(Overlay::Dialog(Modal::VersionDetail(version)));
                 }
             }),
             Message::SelectPreviousVersion => self.move_selection(false),
@@ -71,23 +70,16 @@ impl Versi {
                 Some((version, true)) => self.handle_request_uninstall(version),
                 _ => Task::none(),
             },
-            Message::ShowVersionDetail(version) => {
-                self.with_main(|state| state.modal = Some(Modal::VersionDetail(version)))
-            }
-            Message::CursorMoved(point) => self.with_main(|state| state.cursor_position = point),
-            Message::ShowContextMenu(target) => self.with_main(|state| {
-                state.context_menu = Some(ContextMenu {
-                    target,
-                    position: state.cursor_position,
-                });
+            Message::ShowVersionDetail(version) => self.with_main(|state| {
+                state.overlay = Some(Overlay::Dialog(Modal::VersionDetail(version)));
             }),
-            Message::CloseContextMenu => self.with_main(|state| state.context_menu = None),
-            Message::ShowKeyboardShortcuts => {
-                self.with_main(|state| state.modal = Some(Modal::KeyboardShortcuts))
-            }
+            Message::CursorMoved(point) => self.with_main(|state| state.cursor_position = point),
+            Message::ShowContextMenu(target) => self.with_main(|state| state.open_menu(target)),
+            Message::ShowKeyboardShortcuts => self.with_main(|state| {
+                state.overlay = Some(Overlay::Dialog(Modal::KeyboardShortcuts));
+            }),
             Message::Dismiss => self.with_main(|state| {
-                let closed = state.context_menu.take().is_some() || state.modal.take().is_some();
-                if closed {
+                if state.overlay.take().is_some() {
                     return;
                 }
                 if state.page == Page::Versions {
@@ -120,11 +112,11 @@ impl Versi {
 
             Message::OpenUpdateAll => self.with_main(|state| {
                 if state.batch.is_none() {
-                    state.modal = Some(Modal::UpdateAll { remove_old: false });
+                    state.overlay = Some(Overlay::Dialog(Modal::UpdateAll { remove_old: false }));
                 }
             }),
             Message::UpdateAllRemoveOldToggled(value) => self.with_main(|state| {
-                if let Some(Modal::UpdateAll { remove_old }) = &mut state.modal {
+                if let Some(Overlay::Dialog(Modal::UpdateAll { remove_old })) = &mut state.overlay {
                     *remove_old = value;
                 }
             }),
@@ -132,19 +124,21 @@ impl Versi {
             Message::UpdateMajor(major) => self.handle_update_major(major),
             Message::OpenCleanUp => self.with_main(|state| {
                 if state.batch.is_none() {
-                    state.modal = Some(Modal::CleanUp {
+                    state.overlay = Some(Overlay::Dialog(Modal::CleanUp {
                         older: true,
                         end_of_life: true,
-                    });
+                    }));
                 }
             }),
             Message::CleanUpOlderToggled(value) => self.with_main(|state| {
-                if let Some(Modal::CleanUp { older, .. }) = &mut state.modal {
+                if let Some(Overlay::Dialog(Modal::CleanUp { older, .. })) = &mut state.overlay {
                     *older = value;
                 }
             }),
             Message::CleanUpEndOfLifeToggled(value) => self.with_main(|state| {
-                if let Some(Modal::CleanUp { end_of_life, .. }) = &mut state.modal {
+                if let Some(Overlay::Dialog(Modal::CleanUp { end_of_life, .. })) =
+                    &mut state.overlay
+                {
                     *end_of_life = value;
                 }
             }),
@@ -257,7 +251,7 @@ impl Versi {
                 self.window_position = Some(point);
                 Task::none()
             }
-            Message::WindowEvent(_) => Task::none(),
+            Message::CloseContextMenu | Message::WindowEvent(_) => Task::none(),
             Message::WindowOpened(id) => self.handle_window_opened(id),
             Message::HideDockIcon => {
                 platform::set_dock_visible(false);
@@ -341,7 +335,7 @@ impl Versi {
 
     fn move_selection(&mut self, forward: bool) -> Task<Message> {
         self.with_main(|state| {
-            if state.page != Page::Versions || state.modal.is_some() {
+            if state.page != Page::Versions || matches!(state.overlay, Some(Overlay::Dialog(_))) {
                 return;
             }
             let versions = state.visible_versions();
@@ -366,7 +360,7 @@ impl Versi {
         let AppState::Main(state) = &self.state else {
             return None;
         };
-        if state.page != Page::Versions || state.modal.is_some() {
+        if state.page != Page::Versions || matches!(state.overlay, Some(Overlay::Dialog(_))) {
             return None;
         }
         let version = state.selected_version()?;
@@ -436,13 +430,76 @@ mod tests {
     fn context_menu_closes_on_any_user_action_but_survives_background_messages() {
         let mut app = test_app();
         let _ = app.update(Message::ShowContextMenu(MenuTarget::Major(22)));
-        assert!(app.main_state().context_menu.is_some());
+        assert!(matches!(app.main_state().overlay, Some(Overlay::Menu(_))));
 
         let _ = app.update(Message::Tick);
-        assert!(app.main_state().context_menu.is_some());
+        assert!(matches!(app.main_state().overlay, Some(Overlay::Menu(_))));
 
         let _ = app.update(Message::VersionGroupToggled { major: 22 });
-        assert!(app.main_state().context_menu.is_none());
+        assert!(app.main_state().overlay.is_none());
+
+        let _ = app.update(Message::ShowContextMenu(MenuTarget::Major(22)));
+        let _ = app.update(Message::CloseContextMenu);
+        assert!(app.main_state().overlay.is_none());
+    }
+
+    #[test]
+    fn list_keys_do_nothing_behind_an_open_dialog() {
+        let mut app = test_app();
+        let selected = NodeVersion::new(22, 2, 0);
+        let state = app.main_state_mut();
+        state.env.update_versions(vec![
+            installed("v22.3.0", false),
+            installed("v22.2.0", false),
+            installed("v22.1.0", false),
+        ]);
+        state.selection.move_to(selected);
+        let _ = app.update(Message::ShowKeyboardShortcuts);
+
+        for key in [
+            Message::SelectPreviousVersion,
+            Message::SelectNextVersion,
+            Message::ActivateSelectedVersion,
+            Message::UninstallSelectedVersion,
+        ] {
+            let _ = app.update(key.clone());
+            assert_eq!(
+                app.main_state().selected_version(),
+                Some(selected),
+                "{key:?}"
+            );
+            assert_eq!(app.main_state().operation_queue.len(), 0, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn choosing_an_option_in_a_dialog_keeps_it_open() {
+        let mut app = test_app();
+        let _ = app.update(Message::OpenCleanUp);
+        let _ = app.update(Message::CleanUpOlderToggled(false));
+        assert!(matches!(
+            app.main_state().overlay,
+            Some(Overlay::Dialog(Modal::CleanUp {
+                older: false,
+                end_of_life: true,
+            }))
+        ));
+    }
+
+    #[test]
+    fn a_right_click_arriving_after_a_dialog_opened_leaves_only_the_dialog() {
+        let mut app = test_app();
+        let version = NodeVersion::new(22, 1, 0);
+        let _ = app.update(Message::ShowVersionDetail(version));
+
+        let _ = app.update(Message::ShowContextMenu(MenuTarget::Version(version)));
+        assert!(matches!(
+            app.main_state().overlay,
+            Some(Overlay::Dialog(Modal::VersionDetail(v))) if v == version
+        ));
+
+        let _ = app.update(Message::Dismiss);
+        assert!(app.main_state().overlay.is_none());
     }
 
     #[test]
@@ -473,19 +530,35 @@ mod tests {
     }
 
     #[test]
+    fn an_arrow_key_closes_the_menu_and_still_moves_the_selection() {
+        let mut app = test_app();
+        app.main_state_mut()
+            .env
+            .update_versions(vec![installed("v22.1.0", false)]);
+        let _ = app.update(Message::ShowContextMenu(MenuTarget::Major(22)));
+
+        let _ = app.update(Message::SelectNextVersion);
+        assert!(app.main_state().overlay.is_none());
+        assert_eq!(
+            app.main_state().selected_version(),
+            Some(NodeVersion::new(22, 1, 0))
+        );
+    }
+
+    #[test]
     fn escape_closes_the_menu_or_dialog_before_anything_else() {
         let mut app = test_app();
         let state = app.main_state_mut();
-        state.modal = Some(Modal::KeyboardShortcuts);
+        state.overlay = Some(Overlay::Dialog(Modal::KeyboardShortcuts));
         state.search_query = "22".to_string();
 
         let _ = app.update(Message::Dismiss);
-        assert!(app.main_state().modal.is_none());
+        assert!(app.main_state().overlay.is_none());
         assert_eq!(app.main_state().search_query, "22");
 
         let _ = app.update(Message::ShowContextMenu(MenuTarget::Major(22)));
         let _ = app.update(Message::Dismiss);
-        assert!(app.main_state().context_menu.is_none());
+        assert!(app.main_state().overlay.is_none());
         assert_eq!(app.main_state().search_query, "22");
     }
 
@@ -528,12 +601,12 @@ mod tests {
         let version = NodeVersion::new(22, 1, 0);
 
         let _ = app.update(Message::SelectVersion(version));
-        assert!(app.main_state().modal.is_none());
+        assert!(app.main_state().overlay.is_none());
 
         let _ = app.update(Message::SelectVersion(version));
         assert!(matches!(
-            app.main_state().modal,
-            Some(Modal::VersionDetail(v)) if v == version
+            app.main_state().overlay,
+            Some(Overlay::Dialog(Modal::VersionDetail(v))) if v == version
         ));
     }
 
@@ -547,10 +620,10 @@ mod tests {
         app.main_state_mut().selection = Selection::Clicked { version, at };
 
         let _ = app.update(Message::SelectVersion(version));
-        assert!(app.main_state().modal.is_none());
+        assert!(app.main_state().overlay.is_none());
 
         let _ = app.update(Message::SelectVersion(version));
-        assert!(app.main_state().modal.is_some());
+        assert!(app.main_state().overlay.is_some());
     }
 
     #[test]
@@ -558,7 +631,7 @@ mod tests {
         let mut app = test_app();
         let _ = app.update(Message::SelectVersion(NodeVersion::new(22, 2, 0)));
         let _ = app.update(Message::SelectVersion(NodeVersion::new(22, 1, 0)));
-        assert!(app.main_state().modal.is_none());
+        assert!(app.main_state().overlay.is_none());
     }
 
     #[test]
@@ -571,10 +644,10 @@ mod tests {
         assert!(app.main_state().selection.is_on(version));
 
         let _ = app.update(Message::SelectVersion(version));
-        assert!(app.main_state().modal.is_none());
+        assert!(app.main_state().overlay.is_none());
 
         let _ = app.update(Message::SelectVersion(version));
-        assert!(app.main_state().modal.is_some());
+        assert!(app.main_state().overlay.is_some());
     }
 
     #[test]
@@ -591,7 +664,7 @@ mod tests {
             let _ = app.update(Message::SelectVersion(first));
             let _ = app.update(key);
             let _ = app.update(Message::SelectVersion(first));
-            assert!(app.main_state().modal.is_none());
+            assert!(app.main_state().overlay.is_none());
         }
     }
 

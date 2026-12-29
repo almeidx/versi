@@ -20,7 +20,7 @@ use crate::format::{count, percent};
 use crate::icon;
 use crate::message::Message;
 use crate::settings::AppSettings;
-use crate::state::{AppUpdateState, ContextMenu, MainState, MenuTarget, Operation, Page};
+use crate::state::{AppUpdateState, ContextMenu, MainState, MenuTarget, Operation, Overlay, Page};
 use crate::{plan, theme};
 
 use widgets::{fill, horizontal_line, muted, vertical_line};
@@ -48,14 +48,13 @@ pub fn main<'a>(
     ];
     let window = row![sidebar(state), vertical_line(), content];
 
-    let mut layers = stack![mouse_area(window).on_move(Message::CursorMoved)];
-    if let Some(menu) = &state.context_menu {
-        layers = layers.push(context_menu(state, menu));
+    let layers = stack![mouse_area(window).on_move(Message::CursorMoved)];
+    match &state.overlay {
+        Some(Overlay::Menu(menu)) => layers.push(context_menu(state, menu)),
+        Some(Overlay::Dialog(modal)) => layers.push(dialogs::view(state, modal)),
+        None => layers,
     }
-    if let Some(modal) = &state.modal {
-        layers = layers.push(dialogs::overlay(state, modal));
-    }
-    layers.into()
+    .into()
 }
 
 fn sidebar(state: &MainState) -> Element<'_, Message> {
