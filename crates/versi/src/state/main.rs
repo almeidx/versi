@@ -163,6 +163,12 @@ impl MainState {
         self.notices.push(Notice::new(id, message));
     }
 
+    /// Whether the app may start over with another backend. That drops this state, but not the
+    /// operations already running, whose outcome would be taken for the other backend's.
+    pub fn can_switch_backend(&self) -> bool {
+        self.operation_queue.len() == 0
+    }
+
     pub fn recompute_security_findings(&mut self) {
         let platform = CachedPreparedAdvisory::NATIVE_PLATFORM;
         let prepared = self.available_versions.prepared_advisories.as_ref();

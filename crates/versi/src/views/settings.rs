@@ -76,21 +76,24 @@ fn general<'a>(state: &'a MainState, settings: &'a AppSettings) -> Element<'a, M
         dropdown(&ThemeSetting::ALL, settings.theme, Message::ThemeChanged),
     )];
 
-    if state.detected_backends.len() > 1 {
-        fields.push(field(
-            "Version manager",
-            dropdown(
-                &state.detected_backends,
-                state.backend_kind,
-                Message::PreferredBackendChanged,
-            ),
-        ));
+    let backend = text(state.backend_kind.to_string());
+    let backend: Element<Message> = if state.detected_backends.len() <= 1 {
+        backend.into()
+    } else if state.can_switch_backend() {
+        dropdown(
+            &state.detected_backends,
+            state.backend_kind,
+            Message::PreferredBackendChanged,
+        )
     } else {
-        fields.push(field(
-            "Version manager",
-            text(state.backend_kind.to_string()),
-        ));
-    }
+        column![
+            backend,
+            muted("Can be changed once every queued or running operation has finished."),
+        ]
+        .spacing(4)
+        .into()
+    };
+    fields.push(field("Version manager", backend));
 
     fields.push(field(
         "App updates",

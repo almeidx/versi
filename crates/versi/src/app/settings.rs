@@ -21,18 +21,28 @@ impl Versi {
         self.settings_saver.save_now(self.settings.clone());
     }
 
-    /// Switches to `kind` when it is installed; otherwise it is only remembered.
+    /// Switches to `kind` when it is installed; otherwise it is only remembered. A switch the
+    /// main state does not allow now changes nothing.
     pub(super) fn handle_preferred_backend_changed(&mut self, kind: BackendKind) -> Task<Message> {
-        self.settings.preferred_backend = Some(kind);
-        self.save_settings();
-
+        let mut switches = false;
         if let AppState::Main(state) = &self.state
             && state.detected_backends.contains(&kind)
             && state.backend_kind != kind
         {
-            return self.reinitialize();
+            if !state.can_switch_backend() {
+                return Task::none();
+            }
+            switches = true;
         }
-        Task::none()
+
+        self.settings.preferred_backend = Some(kind);
+        self.save_settings();
+
+        if switches {
+            self.reinitialize()
+        } else {
+            Task::none()
+        }
     }
 
     pub(super) fn handle_app_update_behavior_changed(
@@ -123,4 +133,111 @@ impl Versi {
 
 fn reveal(path: PathBuf) -> Task<Message> {
     Task::future(async move { platform::reveal_in_file_manager(&path) }).discard()
+}
+
+#[cfg(test)]
+mod tests {
+    use versi_backend::{DetectedBackend, NodeVersion};
+
+    use super::super::test_app;
+    use super::*;
+    use crate::message::InitResult;
+    use crate::state::Operation;
+
+    const FNM_AND_NVM: [BackendKind; 2] = [BackendKind::Fnm, BackendKind::Nvm];
+
+    /// An app on fnm, with nvm installed too.
+    fn app_on_fnm() -> Versi {
+        let mut app = test_app();
+        app.main_state_mut().detected_backends = FNM_AND_NVM.to_vec();
+        app
+    }
+
+    /// Chooses nvm and, if that starts the app over, lets the detection finish.
+    fn choose_nvm(app: &mut Versi) {
+        let _ = app.update(Message::PreferredBackendChanged(BackendKind::Nvm));
+        if matches!(app.state, AppState::Loading) {
+            let nvm = DetectedBackend {
+                version: None,
+                manager: BackendKind::Nvm.provider().default_manager(),
+            };
+            let _ = app.update(Message::Initialized(Box::new(InitResult {
+                backend: Some((BackendKind::Nvm, nvm)),
+                detected_backends: FNM_AND_NVM.to_vec(),
+            })));
+        }
+    }
+
+    #[test]
+    fn switching_the_backend_is_refused_until_nothing_is_queued_or_running() {
+        let mut app = app_on_fnm();
+        let steps = [18, 20].map(|major| NodeVersion::new(major, 0, 0));
+        for version in steps {
+            let _ = app.update(Message::RequestUninstall(version));
+        }
+
+        for version in steps {
+            choose_nvm(&mut app);
+
+            let operation = Operation::Uninstall { version };
+            let state = app.main_state();
+            assert_eq!(state.backend_kind, BackendKind::Fnm);
+            assert_eq!(
+                state.operation_queue.active_operation_for(version),
+                Some(&operation)
+            );
+            assert_eq!(app.settings.preferred_backend, None);
+
+            let _ = app.update(Message::OperationComplete {
+                operation,
+                result: Ok(()),
+            });
+        }
+
+        choose_nvm(&mut app);
+        assert_eq!(app.main_state().backend_kind, BackendKind::Nvm);
+        assert_eq!(app.settings.preferred_backend, Some(BackendKind::Nvm));
+    }
+
+    #[test]
+    fn an_exclusive_operation_waits_for_every_install_despite_an_attempted_switch() {
+        let mut app = app_on_fnm();
+        let version = NodeVersion::new(22, 1, 0);
+        let other = NodeVersion::new(18, 0, 0);
+
+        let mut installs = app.update(Message::StartInstall(version)).units();
+        choose_nvm(&mut app);
+        installs += app.update(Message::StartInstall(version)).units();
+        let _ = app.update(Message::RequestUninstall(other));
+
+        let _ = app.update(Message::OperationComplete {
+            operation: Operation::Install { version },
+            result: Ok(()),
+        });
+        installs -= 1;
+
+        let queue = &app.main_state().operation_queue;
+        let uninstalling = queue.active_operation_for(other).is_some();
+        assert_eq!(
+            uninstalling,
+            installs == 0,
+            "uninstalling: {uninstalling}, installs still running: {installs}"
+        );
+    }
+
+    #[test]
+    fn a_choice_that_does_not_switch_is_remembered_while_an_operation_runs() {
+        let mut app = app_on_fnm();
+        let version = NodeVersion::new(22, 1, 0);
+        let _ = app.update(Message::StartInstall(version));
+
+        for kind in [BackendKind::Pnpm, BackendKind::Fnm] {
+            let _ = app.update(Message::PreferredBackendChanged(kind));
+
+            assert_eq!(app.settings.preferred_backend, Some(kind));
+            let state = app.main_state();
+            assert_eq!(state.backend_kind, BackendKind::Fnm);
+            assert!(state.operation_queue.has_active_install(version));
+        }
+    }
 }
