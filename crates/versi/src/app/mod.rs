@@ -140,9 +140,13 @@ impl Versi {
             AppState::Onboarding(state) => {
                 views::onboarding::view(state, self.settings.preferred_backend)
             }
-            AppState::Main(state) => {
-                views::main(state, &self.app_update, &self.settings, &self.paths)
-            }
+            AppState::Main(state) => views::main(
+                state,
+                &self.app_update,
+                self.restart_blocker(),
+                &self.settings,
+                &self.paths,
+            ),
         }
     }
 

@@ -20,7 +20,9 @@ use crate::format::{count, percent};
 use crate::icon;
 use crate::message::Message;
 use crate::settings::AppSettings;
-use crate::state::{AppUpdateState, ContextMenu, MainState, MenuTarget, Operation, Overlay, Page};
+use crate::state::{
+    AppUpdateState, ContextMenu, MainState, MenuTarget, Operation, Overlay, Page, RestartBlocker,
+};
 use crate::{plan, theme};
 
 use widgets::{fill, horizontal_line, muted, vertical_line};
@@ -32,6 +34,7 @@ pub fn loading<'a>() -> Element<'a, Message> {
 pub fn main<'a>(
     state: &'a MainState,
     app_update: &'a AppUpdateState,
+    restart_blocker: Option<RestartBlocker>,
     settings: &'a AppSettings,
     paths: &AppPaths,
 ) -> Element<'a, Message> {
@@ -47,7 +50,11 @@ pub fn main<'a>(
         horizontal_line(),
         status_bar(state)
     ];
-    let window = row![sidebar(state, app_update), vertical_line(), content];
+    let window = row![
+        sidebar(state, app_update, restart_blocker),
+        vertical_line(),
+        content
+    ];
 
     let layers = stack![mouse_area(window).on_move(Message::CursorMoved)];
     match &state.overlay {
@@ -58,7 +65,11 @@ pub fn main<'a>(
     .into()
 }
 
-fn sidebar<'a>(state: &'a MainState, app_update: &'a AppUpdateState) -> Element<'a, Message> {
+fn sidebar<'a>(
+    state: &'a MainState,
+    app_update: &'a AppUpdateState,
+    restart_blocker: Option<RestartBlocker>,
+) -> Element<'a, Message> {
     let mut sidebar = column![
         nav_item(icon::layers(15.0), "Versions", Page::Versions, state.page),
         nav_item(icon::settings(15.0), "Settings", Page::Settings, state.page),
@@ -86,7 +97,7 @@ fn sidebar<'a>(state: &'a MainState, app_update: &'a AppUpdateState) -> Element<
             Message::OpenBackendUpdate,
         ));
     }
-    facts = facts.extend(app_update_notice(app_update));
+    facts = facts.extend(app_update_notice(app_update, restart_blocker));
 
     sidebar = sidebar.push(facts);
 
@@ -124,7 +135,10 @@ fn fact(label: &str, value: String) -> Element<'_, Message> {
     .into()
 }
 
-fn app_update_notice(app_update: &AppUpdateState) -> Option<Element<'_, Message>> {
+fn app_update_notice(
+    app_update: &AppUpdateState,
+    restart_blocker: Option<RestartBlocker>,
+) -> Option<Element<'_, Message>> {
     let notice = match app_update {
         AppUpdateState::NoUpdate => return None,
         AppUpdateState::Available(update) => {
@@ -169,6 +183,15 @@ fn app_update_notice(app_update: &AppUpdateState) -> Option<Element<'_, Message>
         ]
         .spacing(2)
         .into(),
+        // The reason comes last: it takes the place of "Restart to update", so the second click
+        // of a double click does not land on the link that calls the restart off.
+        AppUpdateState::RestartWhenIdle(update) => column![
+            muted(format!("Will restart into Versi {}", update.latest_version)),
+            widgets::link("Cancel restart", Message::CancelRestart),
+        ]
+        .extend(restart_blocker.map(|blocker| muted(restart_blocker_text(blocker)).into()))
+        .spacing(2)
+        .into(),
         AppUpdateState::Restarting(update) => {
             muted(format!("Restarting into Versi {}…", update.latest_version)).into()
         }
@@ -186,6 +209,18 @@ fn app_update_notice(app_update: &AppUpdateState) -> Option<Element<'_, Message>
         .into(),
     };
     Some(notice)
+}
+
+fn restart_blocker_text(blocker: RestartBlocker) -> String {
+    match blocker {
+        RestartBlocker::Setup => "Waiting for setup".to_string(),
+        RestartBlocker::Operations(running) => {
+            format!("Waiting for {}", count(running, "operation", "operations"))
+        }
+        RestartBlocker::ShellWrites => "Waiting for shell setup".to_string(),
+        RestartBlocker::Dialog => "Dismissing the dialog cancels the restart".to_string(),
+        RestartBlocker::FailureReport => "Waiting for the error to close".to_string(),
+    }
 }
 
 /// Failed operations, newest last; each stays until dismissed or expired.
