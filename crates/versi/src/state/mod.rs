@@ -9,7 +9,7 @@ mod shell;
 mod ui;
 
 pub use batch::Batch;
-pub use environment::EnvironmentState;
+pub use environment::{EnvironmentState, RefreshSpinner};
 pub use fetch::FetchState;
 pub use main::{AppUpdateState, MainState, NetworkStatus, RemoteData, RemoteKind, Update};
 pub use modal::Modal;

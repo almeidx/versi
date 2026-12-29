@@ -10,9 +10,6 @@ use crate::state::AppState;
 use super::Versi;
 use super::async_helpers::{FETCH_TIMEOUT, run_with_timeout};
 
-/// How far the refresh icon turns per animation frame.
-const REFRESH_ROTATION_STEP: f32 = std::f32::consts::TAU / 40.0;
-
 impl Versi {
     pub(super) fn handle_environment_loaded(
         &mut self,
@@ -57,28 +54,21 @@ impl Versi {
     /// Reload the installed versions, with the refresh icon spinning until they arrive.
     pub(super) fn handle_refresh_environment(&mut self) -> Task<Message> {
         if let AppState::Main(state) = &mut self.state {
-            state.refresh_rotation = REFRESH_ROTATION_STEP;
+            state.refresh_spinner.start();
         }
         self.load_installed_versions()
     }
 
     pub(super) fn handle_animation_tick(&mut self) {
         if let AppState::Main(state) = &mut self.state {
-            state.refresh_rotation += REFRESH_ROTATION_STEP;
-            if state.refresh_rotation >= std::f32::consts::TAU {
-                if state.env.load.is_loading() {
-                    state.refresh_rotation -= std::f32::consts::TAU;
-                } else {
-                    state.refresh_rotation = 0.0;
-                }
-            }
+            state.refresh_spinner.advance(state.env.load.is_loading());
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_app;
+    use super::super::{Versi, test_app};
     use crate::error::AppError;
     use crate::message::Message;
     use crate::test_fixtures::installed;
@@ -110,5 +100,65 @@ mod tests {
         let env = &app.main_state().env;
         assert!(env.load.error.is_some());
         assert_eq!(env.installed_versions.len(), 1);
+    }
+
+    fn is_spinning(app: &Versi) -> bool {
+        app.main_state().refresh_spinner.is_spinning()
+    }
+
+    fn finish_load(app: &mut Versi, request_seq: u64) {
+        let _ = app.update(Message::EnvironmentLoaded {
+            request_seq,
+            result: Ok(vec![installed("v20.11.0", true)]),
+        });
+        assert!(!app.main_state().env.load.is_loading());
+    }
+
+    #[test]
+    fn the_refresh_icon_spins_while_loading_then_finishes_its_turn_and_stays_stopped() {
+        let mut app = test_app();
+        let _ = app.handle_refresh_environment();
+        assert!(is_spinning(&app));
+        for tick in 0..1010 {
+            let _ = app.update(Message::AnimationTick);
+            assert!(is_spinning(&app), "stopped while loading, at tick {tick}");
+        }
+
+        finish_load(&mut app, 1);
+        let _ = app.update(Message::AnimationTick);
+        assert!(is_spinning(&app), "stopped in the middle of a turn");
+        let stopped = (0..40).any(|_| {
+            let _ = app.update(Message::AnimationTick);
+            !is_spinning(&app)
+        });
+        assert!(stopped, "still spinning a full turn after loading ended");
+
+        // A tick can already be queued when the icon stops.
+        let _ = app.update(Message::AnimationTick);
+        assert!(!is_spinning(&app), "a late tick started the icon again");
+    }
+
+    #[test]
+    fn refreshing_while_the_icon_finishes_its_turn_keeps_it_spinning_without_a_jump() {
+        let mut app = test_app();
+        let _ = app.handle_refresh_environment();
+        for _ in 0..10 {
+            let _ = app.update(Message::AnimationTick);
+        }
+        finish_load(&mut app, 1);
+
+        let before = app.main_state().refresh_spinner.angle();
+        assert!(before > 0.0, "the icon has not turned");
+        let _ = app.handle_refresh_environment();
+        let after = app.main_state().refresh_spinner.angle();
+        assert!(
+            (after - before).abs() < f32::EPSILON,
+            "the icon jumped from {before} to {after}"
+        );
+
+        for _ in 0..80 {
+            let _ = app.update(Message::AnimationTick);
+            assert!(is_spinning(&app));
+        }
     }
 }

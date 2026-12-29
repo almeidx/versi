@@ -17,7 +17,7 @@ use crate::version_query;
 
 use super::{
     Batch, ContextMenu, EnvironmentState, FetchState, Modal, Notice, OperationQueue, Page,
-    ShellSetupState,
+    RefreshSpinner, ShellSetupState,
 };
 
 pub struct MainState {
@@ -55,7 +55,7 @@ pub struct MainState {
     pub selected: Option<NodeVersion>,
     /// When `selected` was last clicked; a second click soon after opens its details.
     pub selected_at: Option<Instant>,
-    pub refresh_rotation: f32,
+    pub refresh_spinner: RefreshSpinner,
     pub context_menu: Option<ContextMenu>,
     pub cursor_position: iced::Point,
 }
@@ -139,7 +139,7 @@ impl MainState {
             log_file_size: None,
             selected: None,
             selected_at: None,
-            refresh_rotation: 0.0,
+            refresh_spinner: RefreshSpinner::default(),
             context_menu: None,
             cursor_position: iced::Point::ORIGIN,
         }
