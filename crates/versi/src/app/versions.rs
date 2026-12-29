@@ -304,9 +304,9 @@ mod tests {
 
         let cache = &app.main_state().available_versions;
         assert_eq!(cache.versions.len(), 1);
-        assert_eq!(cache.fetch(RemoteKind::Versions).error, Some(failed()));
+        assert_eq!(cache.fetch(RemoteKind::Versions).error(), Some(&failed()));
         let advisories = cache.fetch(RemoteKind::Advisories);
-        assert_eq!(advisories.error, Some(failed()));
+        assert_eq!(advisories.error(), Some(&failed()));
         assert!(!advisories.is_due(Duration::from_secs(3600)));
     }
 

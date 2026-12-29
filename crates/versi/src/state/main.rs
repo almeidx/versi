@@ -231,7 +231,7 @@ impl MainState {
                 .into_iter()
                 .map(|remote| remote.version)
                 .collect()
-        } else if self.env.load.error.is_some() {
+        } else if self.env.load.error().is_some() {
             // The error takes the place of the list.
             Vec::new()
         } else {
@@ -387,7 +387,7 @@ impl VersionCache {
         let versions = self.fetch(RemoteKind::Versions);
         if versions.is_loading() {
             NetworkStatus::Fetching
-        } else if versions.error.is_none() {
+        } else if versions.error().is_none() {
             NetworkStatus::Online
         } else if self.versions.is_empty() {
             NetworkStatus::Offline
