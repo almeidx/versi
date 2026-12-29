@@ -12,6 +12,31 @@ thread_local! {
     static TRAY_ICON: RefCell<Option<TrayIcon>> = const { RefCell::new(None) };
 }
 
+/// Stands in for the icon in tests, as a real one needs a display. It is there from when
+/// `TestIcon::new` is called until the tray is destroyed or the value is dropped.
+#[cfg(test)]
+pub struct TestIcon(());
+
+#[cfg(test)]
+thread_local! {
+    static TEST_ICON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+impl TestIcon {
+    pub fn new() -> Self {
+        TEST_ICON.set(true);
+        Self(())
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestIcon {
+    fn drop(&mut self) {
+        TEST_ICON.set(false);
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum TrayError {
     #[error("failed to decode tray icon asset: {0}")]
@@ -37,6 +62,10 @@ pub enum TrayMessage {
 /// Creates the tray icon. On Linux, check `platform::has_tray_host` first: without a host the
 /// icon is created and never shown.
 pub fn init_tray() -> Result<(), TrayError> {
+    #[cfg(test)]
+    if TEST_ICON.get() {
+        return Ok(());
+    }
     let rgba = image::load_from_memory(include_bytes!("../../../assets/logo.png"))?.to_rgba8();
     let (width, height) = rgba.dimensions();
     let icon = Icon::from_rgba(rgba.into_raw(), width, height)?;
@@ -55,9 +84,15 @@ pub fn init_tray() -> Result<(), TrayError> {
 
 pub fn destroy_tray() {
     TRAY_ICON.set(None);
+    #[cfg(test)]
+    TEST_ICON.set(false);
 }
 
 pub fn is_tray_active() -> bool {
+    #[cfg(test)]
+    if TEST_ICON.get() {
+        return true;
+    }
     TRAY_ICON.with_borrow(Option::is_some)
 }
 

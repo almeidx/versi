@@ -15,6 +15,7 @@ use crate::{plan, theme};
 use super::widgets::{self, SEMIBOLD, fill, horizontal_line, muted, push};
 
 pub const SEARCH_INPUT_ID: &str = "search-input";
+pub const LIST_ID: &str = "version-list";
 
 const COL_VERSION: f32 = 150.0;
 const COL_DATE: f32 = 90.0;
@@ -202,6 +203,8 @@ fn scroll(rows: iced::widget::Column<'_, Message>) -> Element<'_, Message> {
         rows.width(Length::Fill)
             .padding(iced::Padding::ZERO.bottom(12)),
     )
+    .id(LIST_ID)
+    .on_scroll(|viewport| Message::ListScrolled(viewport.absolute_offset()))
     .style(theme::scroll)
     .height(Length::Fill)
     .into()

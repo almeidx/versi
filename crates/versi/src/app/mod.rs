@@ -25,7 +25,7 @@ use crate::plan;
 use crate::saver::BackgroundSaver;
 use crate::settings::{AppSettings, ThemeSetting};
 use crate::shortcuts;
-use crate::state::{AppState, AppUpdateState, FetchState, ShellWriter};
+use crate::state::{AppState, AppUpdateState, FetchState, ShellWriter, WindowState};
 use crate::tray;
 use crate::views;
 
@@ -54,16 +54,22 @@ pub struct Versi {
     http_client: reqwest::Client,
     /// The look-up for a tray host, which has to find one before the icon is created.
     tray_host_check: FetchState,
-    window_id: Option<iced::window::Id>,
-    /// Whether the window should be showing; applied to the window once it has opened.
-    window_visible: bool,
+    window: WindowState,
+    /// Whether the window system can hide a window; where it cannot, hiding closes it.
+    can_hide_window: bool,
+    /// Where the window is, or was when it closed; the next one opens there.
     window_size: Option<iced::Size>,
     window_position: Option<iced::Point>,
+    window_maximized: bool,
     system_theme_mode: iced::theme::Mode,
 }
 
 impl Versi {
-    pub fn new(settings: AppSettings, paths: AppPaths) -> (Self, Task<Message>) {
+    pub fn new(
+        settings: AppSettings,
+        paths: AppPaths,
+        can_hide_window: bool,
+    ) -> (Self, Task<Message>) {
         let http_client = reqwest::Client::builder()
             .connect_timeout(HTTP_TIMEOUT)
             .read_timeout(HTTP_TIMEOUT)
@@ -90,6 +96,13 @@ impl Versi {
         })
         .discard();
 
+        let geometry = settings
+            .window_geometry
+            .as_ref()
+            .filter(|geometry| geometry.is_likely_visible());
+        let window_size = geometry.map(|geometry| iced::Size::new(geometry.width, geometry.height));
+        let window_position = geometry.map(|geometry| iced::Point::new(geometry.x, geometry.y));
+
         let mut app = Self {
             state: AppState::Loading,
             app_update: AppUpdateState::default(),
@@ -103,20 +116,27 @@ impl Versi {
             restart_app: versi_core::auto_update::restart_app,
             http_client,
             tray_host_check: FetchState::default(),
-            window_id: None,
-            window_visible: true,
-            window_size: None,
-            window_position: None,
+            window: WindowState::default(),
+            can_hide_window,
+            window_size,
+            window_position,
+            window_maximized: false,
             system_theme_mode: iced::theme::Mode::None,
         };
 
         let init_task = app.build_init_task();
-        let theme_task = iced::system::theme().map(Message::SystemThemeChanged);
+        let theme_task = platform::system_theme().map(Message::SystemThemeChanged);
         let tray_task = app.start_tray(true);
+        // Minimized to the tray, if there is one: the look-up opens the window otherwise.
+        let window_task = if app.settings.start_minimized && app.tray_host_check.is_loading() {
+            Task::none()
+        } else {
+            app.open_window()
+        };
 
         (
             app,
-            Task::batch([init_task, theme_task, tray_task, cleanup_task]),
+            Task::batch([window_task, init_task, theme_task, tray_task, cleanup_task]),
         )
     }
 
@@ -134,7 +154,7 @@ impl Versi {
         }
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
+    pub fn view(&self, _window: iced::window::Id) -> Element<'_, Message> {
         match &self.state {
             AppState::Loading => views::loading(),
             AppState::Onboarding(state) => {
@@ -172,11 +192,11 @@ impl Versi {
         })
         .map(|_| Message::Tick);
 
-        let events = iced::event::listen_with(|event, status, _id| match event {
+        let events = iced::event::listen_with(|event, status, id| match event {
             iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => {
                 shortcuts::message_for(&key, modifiers, status == iced::event::Status::Captured)
             }
-            iced::Event::Window(event) => Some(Message::WindowEvent(event)),
+            iced::Event::Window(event) => Some(Message::WindowEvent(id, event)),
             _ => None,
         });
 
@@ -198,7 +218,6 @@ impl Versi {
             tick,
             events,
             tray_events,
-            iced::window::open_events().map(Message::WindowOpened),
             animation_tick,
             iced::system::theme_changes().map(Message::SystemThemeChanged),
         ])
@@ -264,10 +283,11 @@ fn test_app() -> Versi {
         restart_app: || Ok(()),
         http_client: reqwest::Client::new(),
         tray_host_check: FetchState::default(),
-        window_id: None,
-        window_visible: true,
+        window: WindowState::Open(iced::window::Id::unique()),
+        can_hide_window: false,
         window_size: None,
         window_position: None,
+        window_maximized: false,
         system_theme_mode: iced::theme::Mode::None,
     }
 }
@@ -287,4 +307,14 @@ impl Versi {
             other => panic!("expected Main state, got {other:?}"),
         }
     }
+}
+
+/// What `task` asks of the runtime right away. Finding out runs the task up to its first wait,
+/// so never pass one that does work of its own: it would really install, or write to a file.
+#[cfg(test)]
+fn actions(task: Task<Message>) -> Vec<iced_runtime::Action<Message>> {
+    use iced::futures::{FutureExt, StreamExt};
+
+    let mut stream = iced_runtime::task::into_stream(task);
+    std::iter::from_fn(|| stream.as_mut()?.next().now_or_never()?).collect()
 }

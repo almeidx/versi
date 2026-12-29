@@ -42,6 +42,7 @@ pub enum Message {
     UninstallSelectedVersion,
     ShowVersionDetail(NodeVersion),
     CursorMoved(iced::Point),
+    ListScrolled(iced::widget::scrollable::AbsoluteOffset),
     ShowContextMenu(MenuTarget),
     CloseContextMenu,
     ShowKeyboardShortcuts,
@@ -125,10 +126,11 @@ pub enum Message {
     // Window, tray and timers
     AnimationTick,
     Tick,
-    WindowEvent(iced::window::Event),
+    WindowEvent(iced::window::Id, iced::window::Event),
     WindowOpened(iced::window::Id),
+    /// Whether the window was maximized when it was hidden.
+    WindowMaximized(bool),
     CloseWindow,
-    HideDockIcon,
     TrayEvent(TrayMessage),
     SystemThemeChanged(iced::theme::Mode),
 
@@ -162,6 +164,7 @@ impl Message {
             | Self::Initialized(_)
             | Self::EnvironmentLoaded { .. }
             | Self::CursorMoved(_)
+            | Self::ListScrolled(_)
             | Self::ShowContextMenu(_)
             | Self::Dismiss
             | Self::RemoteFetched { .. }
@@ -173,9 +176,9 @@ impl Message {
             | Self::OnboardingBackendInstallResult(_)
             | Self::AnimationTick
             | Self::Tick
-            | Self::WindowEvent(_)
+            | Self::WindowEvent(..)
             | Self::WindowOpened(_)
-            | Self::HideDockIcon
+            | Self::WindowMaximized(_)
             | Self::SystemThemeChanged(_)
             | Self::AppUpdateChecked { .. }
             | Self::AppUpdateProgress(_)

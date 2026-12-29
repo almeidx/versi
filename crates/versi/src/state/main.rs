@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::NaiveDate;
+use iced::widget::scrollable::AbsoluteOffset;
 use versi_backend::{DetectedBackend, NodeVersion, RemoteVersion, VersionManager};
 use versi_core::{
     BackendUpdate, CachedPreparedAdvisory, ReleaseSchedule, SecurityAdvisory, VersionMeta,
@@ -46,6 +47,8 @@ pub struct MainState {
     pub selection: Selection,
     pub refresh_spinner: RefreshSpinner,
     pub cursor_position: iced::Point,
+    /// How far the version list is scrolled, for the next window to take over.
+    pub list_offset: AbsoluteOffset,
 }
 
 /// The newest installed version of a major and the newer release that replaces it.
@@ -108,6 +111,7 @@ impl MainState {
             selection: Selection::default(),
             refresh_spinner: RefreshSpinner::default(),
             cursor_position: iced::Point::ORIGIN,
+            list_offset: AbsoluteOffset::default(),
         }
     }
 

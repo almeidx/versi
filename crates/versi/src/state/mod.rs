@@ -8,6 +8,7 @@ mod operations;
 mod selection;
 mod shell;
 mod ui;
+mod window;
 
 pub use app_update::{AppUpdateState, RestartBlocker};
 pub use environment::{EnvironmentState, RefreshSpinner};
@@ -19,6 +20,7 @@ pub use operations::{Operation, OperationQueue};
 pub use selection::Selection;
 pub use shell::{ShellChange, ShellSetup, ShellSetupState, ShellStatus, ShellWrite, ShellWriter};
 pub use ui::{ContextMenu, MenuTarget, Notice, Overlay};
+pub use window::WindowState;
 
 #[derive(Debug)]
 pub enum AppState {

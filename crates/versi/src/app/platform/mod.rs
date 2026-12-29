@@ -66,7 +66,7 @@ mod tests {
         create_entry(&paths.login_entry);
 
         let settings = AppSettings::load(&paths.settings_file(), &paths.login_entry);
-        Versi::new(settings, paths).0.settings.tray_behavior
+        Versi::new(settings, paths, false).0.settings.tray_behavior
     }
 
     fn create_own_entry(entry: &Path) {

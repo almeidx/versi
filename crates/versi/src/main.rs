@@ -1,5 +1,3 @@
-use iced::window;
-
 mod app;
 mod backend_kind;
 mod cache;
@@ -55,38 +53,19 @@ fn main() -> iced::Result {
 
     app::platform::init();
 
-    let icon = window::icon::from_file_data(include_bytes!("../../../assets/logo.png"), None).ok();
+    let can_hide_window = app::platform::can_hide_window();
 
-    let (window_size, window_position) = match &settings.window_geometry {
-        Some(geo) if geo.is_likely_visible() => (
-            iced::Size::new(geo.width, geo.height),
-            window::Position::Specific(iced::Point::new(geo.x, geo.y)),
-        ),
-        _ => (iced::Size::new(900.0, 620.0), window::Position::Default),
-    };
-
-    let platform_specific = app::platform::window_settings();
-
-    iced::application(
-        move || app::Versi::new(settings.clone(), paths.clone()),
+    // A daemon outlives its windows: there may be none while the app is in the tray.
+    iced::daemon(
+        move || app::Versi::new(settings.clone(), paths.clone(), can_hide_window),
         app::Versi::update,
         app::Versi::view,
     )
-    .title(|state: &app::Versi| state.title())
+    .title(|state: &app::Versi, _window| state.title())
     .subscription(|state: &app::Versi| state.subscription())
-    .theme(|state: &app::Versi| state.theme())
+    .theme(|state: &app::Versi, _window| state.theme())
     .settings(iced::Settings {
         default_text_size: theme::TEXT.into(),
-        ..Default::default()
-    })
-    .window(window::Settings {
-        size: window_size,
-        position: window_position,
-        min_size: Some(iced::Size::new(720.0, 420.0)),
-        icon,
-        visible: true,
-        exit_on_close_request: false,
-        platform_specific,
         ..Default::default()
     })
     .run()

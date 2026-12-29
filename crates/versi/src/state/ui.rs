@@ -25,7 +25,7 @@ pub enum Overlay {
 pub struct Notice {
     pub id: usize,
     pub message: String,
-    created_at: Instant,
+    shown_since: Instant,
 }
 
 impl Notice {
@@ -33,11 +33,21 @@ impl Notice {
         Self {
             id,
             message,
-            created_at: Instant::now(),
+            shown_since: Instant::now(),
         }
     }
 
     pub fn is_older_than(&self, age: Duration) -> bool {
-        self.created_at.elapsed() >= age
+        self.shown_since.elapsed() >= age
+    }
+
+    /// Starts its time over, as nobody can have read it so far.
+    pub fn restart(&mut self) {
+        self.shown_since = Instant::now();
+    }
+
+    #[cfg(test)]
+    pub fn age_by(&mut self, age: Duration) {
+        self.shown_since -= age;
     }
 }
