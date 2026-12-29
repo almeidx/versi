@@ -98,7 +98,7 @@ mod tests {
             result: Err(AppError::environment_load_failed("boom".to_string())),
         });
         let env = &app.main_state().env;
-        assert!(env.load.error.is_some());
+        assert!(env.load.error().is_some());
         assert_eq!(env.installed_versions.len(), 1);
     }
 

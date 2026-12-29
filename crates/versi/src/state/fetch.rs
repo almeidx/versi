@@ -11,10 +11,31 @@ use crate::error::AppError;
 #[derive(Debug, Default)]
 pub struct FetchState {
     request_seq: u64,
-    in_flight: Option<Handle>,
-    /// Why the last finished request failed.
-    pub error: Option<AppError>,
-    finished_at: Option<Instant>,
+    phase: Phase,
+}
+
+/// Where the newest request stands. `finished_at` is when a request last finished, if one ever
+/// did; loading keeps it, so that cancelling leaves the time of the last check as it was.
+#[derive(Debug)]
+enum Phase {
+    /// Nothing is in flight, and there is no failure to report.
+    Idle { finished_at: Option<Instant> },
+    Loading {
+        /// Aborts the request when dropped.
+        _request: Handle,
+        finished_at: Option<Instant>,
+    },
+    /// The last request failed.
+    Failed {
+        finished_at: Instant,
+        error: AppError,
+    },
+}
+
+impl Default for Phase {
+    fn default() -> Self {
+        Self::Idle { finished_at: None }
+    }
 }
 
 impl FetchState {
@@ -22,38 +43,54 @@ impl FetchState {
     /// sequence number its response has to carry.
     pub fn start<M: 'static>(&mut self, request: impl FnOnce(u64) -> Task<M>) -> Task<M> {
         self.cancel();
-        self.error = None;
         let (task, handle) = request(self.request_seq).abortable();
-        self.in_flight = Some(handle.abort_on_drop());
+        self.phase = Phase::Loading {
+            _request: handle.abort_on_drop(),
+            finished_at: self.finished_at(),
+        };
         task
     }
 
     /// Abandons the request in flight; a response that is already on its way will be stale.
     pub fn cancel(&mut self) {
-        self.in_flight = None;
         self.request_seq = self.request_seq.wrapping_add(1);
+        if let Phase::Loading { finished_at, .. } = self.phase {
+            self.phase = Phase::Idle { finished_at };
+        }
     }
 
     /// Takes the response to request `request_seq` and returns its data. A stale response is
-    /// dropped; a failed one is kept in `error`.
+    /// dropped; the error of a failed one is kept until the next request.
     pub fn finish<T>(&mut self, request_seq: u64, result: Result<T, AppError>) -> Option<T> {
-        if request_seq != self.request_seq {
+        if !self.is_loading() || request_seq != self.request_seq {
             return None;
         }
-        self.in_flight = None;
-        self.finished_at = Some(Instant::now());
+        let finished_at = Instant::now();
         match result {
-            Ok(data) => Some(data),
+            Ok(data) => {
+                self.phase = Phase::Idle {
+                    finished_at: Some(finished_at),
+                };
+                Some(data)
+            }
             Err(error) => {
                 log::debug!("{error}");
-                self.error = Some(error);
+                self.phase = Phase::Failed { finished_at, error };
                 None
             }
         }
     }
 
     pub fn is_loading(&self) -> bool {
-        self.in_flight.is_some()
+        matches!(self.phase, Phase::Loading { .. })
+    }
+
+    /// Why the last request failed, until the next one starts.
+    pub fn error(&self) -> Option<&AppError> {
+        match &self.phase {
+            Phase::Failed { error, .. } => Some(error),
+            Phase::Idle { .. } | Phase::Loading { .. } => None,
+        }
     }
 
     /// Whether it is time to ask again: nothing is in flight, and the last request finished
@@ -61,8 +98,15 @@ impl FetchState {
     pub fn is_due(&self, interval: Duration) -> bool {
         !self.is_loading()
             && self
-                .finished_at
+                .finished_at()
                 .is_none_or(|finished_at| finished_at.elapsed() >= interval)
+    }
+
+    fn finished_at(&self) -> Option<Instant> {
+        match self.phase {
+            Phase::Idle { finished_at } | Phase::Loading { finished_at, .. } => finished_at,
+            Phase::Failed { finished_at, .. } => Some(finished_at),
+        }
     }
 }
 
@@ -96,6 +140,11 @@ mod tests {
 
         assert_eq!(fetch.finish(current, Ok(2)), Some(2));
         assert!(!fetch.is_loading());
+
+        let error = AppError::operation_failed("test", "offline".to_string());
+        assert_eq!(fetch.finish::<()>(current, Err(error)), None);
+        assert!(fetch.error().is_none());
+        assert_eq!(fetch.finish(current, Ok(3)), None);
     }
 
     #[test]
@@ -108,15 +157,38 @@ mod tests {
         let error = AppError::operation_failed("test", "offline".to_string());
         assert_eq!(fetch.finish::<()>(request, Err(error.clone())), None);
 
-        assert_eq!(fetch.error, Some(error));
+        assert_eq!(fetch.error(), Some(&error));
         assert!(!fetch.is_due(Duration::from_secs(3600)));
         assert!(fetch.is_due(Duration::ZERO));
 
         let request = start(&mut fetch);
-        assert!(fetch.error.is_none());
+        assert!(fetch.error().is_none());
 
         fetch.cancel();
         assert!(!fetch.is_loading());
         assert_eq!(fetch.finish(request, Ok(())), None);
+    }
+
+    #[test]
+    fn a_cancelled_request_leaves_the_time_of_the_last_check_as_it_was() {
+        let hour = Duration::from_secs(3600);
+        let mut fetch = FetchState::default();
+
+        start(&mut fetch);
+        fetch.cancel();
+        assert!(fetch.is_due(hour));
+
+        let request = start(&mut fetch);
+        assert_eq!(fetch.finish(request, Ok(())), Some(()));
+        start(&mut fetch);
+        fetch.cancel();
+        assert!(!fetch.is_due(hour));
+
+        let request = start(&mut fetch);
+        let error = AppError::operation_failed("test", "offline".to_string());
+        assert_eq!(fetch.finish::<()>(request, Err(error)), None);
+        start(&mut fetch);
+        fetch.cancel();
+        assert!(!fetch.is_due(hour));
     }
 }

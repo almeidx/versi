@@ -422,6 +422,7 @@ mod tests {
     use super::super::test_app;
     use super::*;
     use crate::error::AppError;
+    use crate::settings::AppUpdateBehavior;
     use crate::state::{MenuTarget, Operation, RemoteData, Selection};
     use crate::test_fixtures::{installed, remote, schedule_with_eol_major};
     use versi_backend::NodeVersion;
@@ -578,6 +579,49 @@ mod tests {
 
         let finding = &app.main_state().security_findings[&NodeVersion::new(16, 20, 0)];
         assert!(finding.is_eol);
+    }
+
+    #[test]
+    fn a_failed_periodic_check_is_not_repeated_on_the_next_tick() {
+        let mut app = test_app();
+        let failed = || AppError::operation_failed("test", "offline".to_string());
+        let loading = |app: &Versi| {
+            let state = app.main_state();
+            let app_update = &state.app_update_check;
+            let advisories = state.available_versions.fetch(RemoteKind::Advisories);
+            (app_update.is_loading(), advisories.is_loading())
+        };
+
+        let _ = app.update(Message::Tick);
+        assert_eq!(loading(&app), (true, true));
+
+        let _ = app.update(Message::AppUpdateChecked {
+            request_seq: 1,
+            result: Box::new(Err(failed())),
+        });
+        let _ = app.update(Message::RemoteFetched {
+            kind: RemoteKind::Advisories,
+            request_seq: 1,
+            result: Box::new(Err(failed())),
+        });
+        let _ = app.update(Message::Tick);
+        assert_eq!(loading(&app), (false, false));
+    }
+
+    #[test]
+    fn ticks_check_for_updates_only_while_checks_are_on_and_turning_them_on_checks_at_once() {
+        let mut app = test_app();
+        let _ = app.update(Message::Tick);
+        assert!(app.main_state().app_update_check.is_loading());
+
+        let off = Message::AppUpdateBehaviorChanged(AppUpdateBehavior::DoNotCheck);
+        let _ = app.update(off);
+        let _ = app.update(Message::Tick);
+        assert!(!app.main_state().app_update_check.is_loading());
+
+        let on = Message::AppUpdateBehaviorChanged(AppUpdateBehavior::default());
+        let _ = app.update(on);
+        assert!(app.main_state().app_update_check.is_loading());
     }
 
     #[test]
@@ -792,7 +836,7 @@ mod tests {
             request_seq: 1,
             result: Err(AppError::environment_load_failed("boom".to_string())),
         });
-        assert!(app.main_state().env.load.error.is_some());
+        assert!(app.main_state().env.load.error().is_some());
 
         let _ = app.update(Message::SearchChanged("22".to_string()));
         let _ = app.update(Message::SelectNextVersion);
@@ -817,7 +861,7 @@ mod tests {
             request_seq: 1,
             result: Err(AppError::environment_load_failed("boom".to_string())),
         });
-        assert!(app.main_state().env.load.error.is_some());
+        assert!(app.main_state().env.load.error().is_some());
 
         let _ = app.update(Message::UninstallSelectedVersion);
         assert_eq!(app.main_state().operation_queue.len(), 0);

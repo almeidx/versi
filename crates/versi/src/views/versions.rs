@@ -121,7 +121,7 @@ fn toolbar(state: &MainState) -> Element<'_, Message> {
 /// One strip for everything that went wrong loading remote data.
 fn data_notice(state: &MainState) -> Option<Element<'_, Message>> {
     let remote = &state.available_versions;
-    let failed = |kind| remote.fetch(kind).error.is_some();
+    let failed = |kind| remote.fetch(kind).error().is_some();
     let message = match remote.network_status() {
         NetworkStatus::Offline => "Could not load the list of Node.js releases.".to_string(),
         NetworkStatus::Stale => {
@@ -222,7 +222,7 @@ fn release_lines(state: &MainState) -> Element<'_, Message> {
     if env.load.is_loading() && env.installed_versions.is_empty() {
         return iced::widget::center(muted("Loading installed versions…")).into();
     }
-    if let Some(error) = &env.load.error {
+    if let Some(error) = env.load.error() {
         return iced::widget::center(
             column![
                 text("Could not load installed versions"),
