@@ -1,5 +1,7 @@
 mod async_helpers;
 mod auto_update;
+#[cfg(test)]
+mod combined_tests;
 mod environment;
 mod init;
 mod onboarding;
