@@ -45,7 +45,7 @@ fn main() -> iced::Result {
             }
         };
 
-    let settings = settings::AppSettings::load(&paths.settings_file());
+    let settings = settings::AppSettings::load(&paths.settings_file(), &paths.login_entry);
     logging::init_logging(&paths.log_file(), settings.debug_logging);
 
     log::info!("Versi {} starting", env!("CARGO_PKG_VERSION"));

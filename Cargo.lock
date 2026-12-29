@@ -5293,7 +5293,6 @@ name = "versi"
 version = "1.0.4"
 dependencies = [
  "chrono",
- "dirs",
  "gtk",
  "iced",
  "iced_runtime",

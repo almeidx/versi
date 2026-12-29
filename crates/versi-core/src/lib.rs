@@ -14,9 +14,7 @@ mod update;
 
 pub use http::FetchError;
 pub use metadata::{IndexEntry, VersionMeta, fetch_release_index, fetch_version_metadata};
-pub use paths::{
-    APP_ID, AppPaths, AppPathsError, DESKTOP_ENTRY_FILENAME, LAUNCHAGENT_PLIST_FILENAME,
-};
+pub use paths::{APP_ID, AppPaths, AppPathsError, DESKTOP_ENTRY_FILENAME};
 pub use schedule::{ReleaseSchedule, VersionSchedule, fetch_release_schedule};
 pub use security::{CachedPreparedAdvisory, SecurityAdvisory, fetch_security_advisories};
 pub use update::{

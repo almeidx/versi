@@ -23,7 +23,11 @@ fn hide_task(id: iced::window::Id) -> Task<Message> {
 impl Versi {
     pub(super) fn handle_window_close(&mut self) -> Task<Message> {
         self.save_window_geometry();
-        if self.settings.tray_behavior == TrayBehavior::AlwaysRunning && tray::is_tray_active() {
+        if matches!(
+            self.settings.tray_behavior,
+            TrayBehavior::AlwaysRunning { .. }
+        ) && tray::is_tray_active()
+        {
             info!("Window closed: hiding to tray");
             self.hide_window()
         } else {

@@ -183,10 +183,6 @@ impl Versi {
                 self.save_settings();
                 Task::none()
             }
-            Message::LaunchAtLoginToggled(value) => {
-                self.handle_launch_at_login_toggled(value);
-                Task::none()
-            }
             Message::DebugLoggingToggled(value) => {
                 self.settings.debug_logging = value;
                 self.save_settings();

@@ -2,6 +2,8 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use crate::fs_utils::write_atomic;
+
 pub(crate) fn init() {}
 
 pub(crate) fn window_settings() -> iced::window::settings::PlatformSpecific {
@@ -55,14 +57,20 @@ pub(crate) fn is_wayland() -> bool {
     false
 }
 
-pub(crate) fn set_launch_at_login(enable: bool) -> io::Result<()> {
-    let agents_dir = dirs::home_dir()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home directory"))?
-        .join("Library/LaunchAgents");
-    let plist_path = agents_dir.join(versi_core::LAUNCHAGENT_PLIST_FILENAME);
+/// Whether launchd starts Versi from `entry`.
+pub(crate) fn launches_at_login(entry: &Path) -> bool {
+    entry.is_file()
+}
 
+/// Nothing but Versi makes a launch agent with its name.
+pub(crate) fn is_own_login_entry(_entry: &Path) -> bool {
+    true
+}
+
+/// Creates or removes `entry`. After a failure it is as it was.
+pub(crate) fn set_launch_at_login(entry: &Path, enable: bool) -> io::Result<()> {
     if !enable {
-        return match std::fs::remove_file(&plist_path) {
+        return match std::fs::remove_file(entry) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         };
@@ -102,8 +110,7 @@ pub(crate) fn set_launch_at_login(enable: bool) -> io::Result<()> {
 "#
     );
 
-    std::fs::create_dir_all(&agents_dir)?;
-    std::fs::write(&plist_path, plist)
+    write_atomic(entry, plist.as_bytes())
 }
 
 fn escape_xml(s: &str) -> String {

@@ -4,7 +4,7 @@ use thiserror::Error;
 
 pub const APP_ID: &str = "dev.almeidx.versi";
 pub const DESKTOP_ENTRY_FILENAME: &str = "dev.almeidx.versi.desktop";
-pub const LAUNCHAGENT_PLIST_FILENAME: &str = "dev.almeidx.versi.plist";
+const LAUNCHAGENT_PLIST_FILENAME: &str = "dev.almeidx.versi.plist";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum AppPathsError {
@@ -21,6 +21,8 @@ pub struct AppPaths {
     pub config_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub data_dir: PathBuf,
+    /// The file that makes the system start Versi at login.
+    pub login_entry: PathBuf,
 }
 
 impl AppPaths {
@@ -29,16 +31,24 @@ impl AppPaths {
     /// # Errors
     /// Returns an error when a required base directory cannot be determined.
     pub fn new() -> Result<Self, AppPathsError> {
-        Ok(Self {
-            config_dir: dirs::config_dir()
+        let user_config = dirs::config_dir().ok_or(AppPathsError::ConfigDirUnavailable)?;
+        let login_entry = if cfg!(target_os = "macos") {
+            dirs::home_dir()
                 .ok_or(AppPathsError::ConfigDirUnavailable)?
-                .join("versi"),
+                .join("Library/LaunchAgents")
+                .join(LAUNCHAGENT_PLIST_FILENAME)
+        } else {
+            user_config.join("autostart").join(DESKTOP_ENTRY_FILENAME)
+        };
+        Ok(Self {
+            config_dir: user_config.join("versi"),
             cache_dir: dirs::cache_dir()
                 .ok_or(AppPathsError::CacheDirUnavailable)?
                 .join("versi"),
             data_dir: dirs::data_dir()
                 .ok_or(AppPathsError::DataDirUnavailable)?
                 .join("versi"),
+            login_entry,
         })
     }
 

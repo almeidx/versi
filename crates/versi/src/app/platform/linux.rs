@@ -4,6 +4,8 @@ use std::path::Path;
 use std::sync::{LazyLock, mpsc};
 use std::time::Duration;
 
+use crate::fs_utils::write_atomic;
+
 /// GTK draws the tray icon and its menu.
 pub(crate) fn init() {
     if let Err(error) = gtk::init() {
@@ -117,21 +119,42 @@ pub(crate) fn is_wayland() -> bool {
     )
 }
 
-pub(crate) fn set_launch_at_login(enable: bool) -> io::Result<()> {
-    let autostart_dir = dirs::config_dir()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no config directory"))?
-        .join("autostart");
-    let desktop_path = autostart_dir.join(versi_core::DESKTOP_ENTRY_FILENAME);
+/// Whether the session starts Versi from `entry`. Desktops turn an entry off by editing it.
+pub(crate) fn launches_at_login(entry: &Path) -> bool {
+    std::fs::read_to_string(entry).is_ok_and(|content| {
+        !content
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .any(|(key, value)| {
+                matches!(
+                    (key.trim(), value.trim()),
+                    ("Hidden", "true") | ("X-GNOME-Autostart-enabled", "false")
+                )
+            })
+    })
+}
 
+/// Whether Versi made `entry`. The desktop's autostart settings put a copy of the packaged
+/// desktop file at the same path, and only that file names a window class.
+pub(crate) fn is_own_login_entry(entry: &Path) -> bool {
+    !std::fs::read_to_string(entry).is_ok_and(|content| {
+        content
+            .lines()
+            .any(|line| line.starts_with("StartupWMClass="))
+    })
+}
+
+/// Creates or removes `entry`. After a failure it is as it was.
+pub(crate) fn set_launch_at_login(entry: &Path, enable: bool) -> io::Result<()> {
     if !enable {
-        return match std::fs::remove_file(&desktop_path) {
+        return match std::fs::remove_file(entry) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         };
     }
 
     let exec_entry = desktop_exec_for_path(&std::env::current_exe()?);
-    let entry = format!(
+    let content = format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=Versi\n\
@@ -139,8 +162,7 @@ pub(crate) fn set_launch_at_login(enable: bool) -> io::Result<()> {
          X-GNOME-Autostart-enabled=true\n"
     );
 
-    std::fs::create_dir_all(&autostart_dir)?;
-    std::fs::write(&desktop_path, entry)
+    write_atomic(entry, content.as_bytes())
 }
 
 fn desktop_exec_for_path(path: &Path) -> String {
@@ -163,7 +185,25 @@ pub(crate) fn reveal_in_file_manager(path: &Path) {
 mod tests {
     use std::path::Path;
 
-    use super::desktop_exec_for_path;
+    use super::{desktop_exec_for_path, launches_at_login, set_launch_at_login};
+
+    #[test]
+    fn an_entry_the_desktop_turned_off_does_not_launch_until_it_is_turned_on_again() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let entry = dir.path().join("versi.desktop");
+
+        for turned_off in ["Hidden=true", "X-GNOME-Autostart-enabled = false"] {
+            std::fs::write(
+                &entry,
+                format!("[Desktop Entry]\nExec=versi\n{turned_off}\n"),
+            )
+            .expect("write entry");
+            assert!(!launches_at_login(&entry), "{turned_off}");
+
+            set_launch_at_login(&entry, true).expect("turn on");
+            assert!(launches_at_login(&entry));
+        }
+    }
 
     #[test]
     fn desktop_exec_quotes_only_paths_with_whitespace() {

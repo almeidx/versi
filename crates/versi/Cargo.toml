@@ -25,7 +25,6 @@ tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
-dirs.workspace = true
 open.workspace = true
 log.workspace = true
 simplelog.workspace = true
