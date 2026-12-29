@@ -451,7 +451,7 @@ fn operation_status(state: &MainState, version: NodeVersion) -> Option<String> {
     match queue.active_operation_for(version) {
         Some(Operation::Install { .. }) => Some(format!(
             "Installing — {}",
-            super::install_progress_text(state.install_progress.get(&version))
+            super::install_progress_text(queue.install_progress(version))
         )),
         Some(Operation::Uninstall { .. }) => Some("Uninstalling…".to_string()),
         Some(Operation::SetDefault { .. }) => Some("Setting default…".to_string()),

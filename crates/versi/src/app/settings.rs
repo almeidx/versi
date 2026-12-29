@@ -184,7 +184,7 @@ mod tests {
             assert_eq!(state.backend_kind, BackendKind::Fnm);
             assert_eq!(
                 state.operation_queue.active_operation_for(version),
-                Some(&operation)
+                Some(operation)
             );
             assert_eq!(app.settings.preferred_backend, None);
 
@@ -237,7 +237,10 @@ mod tests {
             assert_eq!(app.settings.preferred_backend, Some(kind));
             let state = app.main_state();
             assert_eq!(state.backend_kind, BackendKind::Fnm);
-            assert!(state.operation_queue.has_active_install(version));
+            assert_eq!(
+                state.operation_queue.active_operation_for(version),
+                Some(Operation::Install { version })
+            );
         }
     }
 }
