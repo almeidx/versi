@@ -13,11 +13,16 @@ pub fn today() -> NaiveDate {
 
 /// A main state for fnm with nothing loaded.
 pub fn main_state() -> MainState {
+    main_state_for(BackendKind::Fnm)
+}
+
+/// A main state for `kind` with nothing loaded.
+pub fn main_state_for(kind: BackendKind) -> MainState {
     let backend = versi_backend::DetectedBackend {
         version: None,
-        manager: BackendKind::Fnm.provider().default_manager(),
+        manager: kind.provider().default_manager(),
     };
-    MainState::new(BackendKind::Fnm, backend, vec![BackendKind::Fnm], today())
+    MainState::new(kind, backend, vec![kind], today())
 }
 
 pub fn schedule_with_eol_major(eol_major: u32) -> ReleaseSchedule {

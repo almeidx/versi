@@ -1,9 +1,9 @@
 //! Install, uninstall and set-default operations, and the quick actions built from them.
 //!
-//! Every operation goes through the queue: installs run concurrently, uninstall and set-default
-//! run one at a time once no install is active. A quick action queues several operations as a
-//! batch; the first failure cancels whatever the batch has not started, except for operations
-//! the user also asked for on their own.
+//! Every operation goes through the queue: installs run concurrently, or one at a time with a
+//! single-version backend; uninstall and set-default run one at a time once no install is active.
+//! A quick action queues several operations as a batch; the first failure cancels whatever the
+//! batch has not started, except for operations the user also asked for on their own.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -298,8 +298,9 @@ fn run_install(backend: Arc<dyn VersionManager>, version: NodeVersion) -> Task<M
 mod tests {
     use super::super::test_app;
     use super::*;
+    use crate::backend_kind::BackendKind;
     use crate::state::RemoteData;
-    use crate::test_fixtures::{installed, remote};
+    use crate::test_fixtures::{installed, main_state_for, remote};
 
     fn version(text: &str) -> NodeVersion {
         text.parse().expect("test version should parse")
@@ -307,7 +308,12 @@ mod tests {
 
     /// An app with `default` and `others` installed that offers v22.8.0 as an update.
     fn app_with_update(default: &str, others: &[&str]) -> Versi {
+        app_with_update_on(BackendKind::Fnm, default, others)
+    }
+
+    fn app_with_update_on(kind: BackendKind, default: &str, others: &[&str]) -> Versi {
         let mut app = test_app();
+        *app.main_state_mut() = main_state_for(kind);
         let state = app.main_state_mut();
         let mut versions = vec![installed(default, true)];
         versions.extend(others.iter().map(|version| installed(version, false)));
@@ -352,6 +358,79 @@ mod tests {
 
         let _ = app.handle_confirm_remove();
         assert!(app.main_state().operation_queue.contains(&uninstall));
+    }
+
+    #[test]
+    fn only_a_single_version_backend_runs_requested_installs_one_after_the_other() {
+        let first = Operation::Install {
+            version: version("v22.8.0"),
+        };
+        let second = Operation::Install {
+            version: version("v20.19.0"),
+        };
+        for (kind, at_once) in [
+            (BackendKind::Fnm, vec![first, second]),
+            (BackendKind::Nvm, vec![first, second]),
+            (BackendKind::Pnpm, vec![first]),
+        ] {
+            let mut app = test_app();
+            *app.main_state_mut() = main_state_for(kind);
+
+            let _ = app.update(Message::StartInstall(first.version()));
+            let _ = app.update(Message::StartInstall(second.version()));
+            assert_eq!(running(&app), at_once, "{kind}");
+
+            let _ = app.update(Message::OperationComplete {
+                operation: first,
+                result: Ok(()),
+            });
+            assert_eq!(running(&app), [second], "{kind}");
+        }
+    }
+
+    #[test]
+    fn an_update_that_waits_for_another_pnpm_install_still_runs_its_steps_in_order() {
+        let mut app = app_with_update_on(BackendKind::Pnpm, "v22.3.0", &[]);
+        let (new, other) = (version("v22.8.0"), version("v20.19.0"));
+        let _ = app.update(Message::StartInstall(other));
+        update_all_and_remove_old(&mut app);
+
+        for operation in [
+            Operation::Install { version: other },
+            Operation::Install { version: new },
+            Operation::SetDefault { version: new },
+            Operation::Uninstall {
+                version: version("v22.3.0"),
+            },
+        ] {
+            assert_eq!(running(&app), [operation]);
+            let _ = app.update(Message::OperationComplete {
+                operation,
+                result: Ok(()),
+            });
+        }
+        assert_eq!(app.main_state().operation_queue.len(), 0);
+    }
+
+    #[test]
+    fn an_update_that_waited_for_another_pnpm_install_removes_nothing_when_it_fails() {
+        let mut app = app_with_update_on(BackendKind::Pnpm, "v22.3.0", &[]);
+        let (new, other) = (version("v22.8.0"), version("v20.19.0"));
+        let _ = app.update(Message::StartInstall(other));
+        update_all_and_remove_old(&mut app);
+
+        let _ = app.update(Message::OperationComplete {
+            operation: Operation::Install { version: other },
+            result: failure(),
+        });
+        let install = Operation::Install { version: new };
+        assert_eq!(running(&app), [install]);
+
+        let _ = app.update(Message::OperationComplete {
+            operation: install,
+            result: failure(),
+        });
+        assert_eq!(app.main_state().operation_queue.len(), 0);
     }
 
     #[test]

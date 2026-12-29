@@ -103,6 +103,7 @@ impl MainState {
         detected_backends: Vec<BackendKind>,
         today: NaiveDate,
     ) -> Self {
+        let operation_queue = OperationQueue::new(backend.manager.single_version());
         Self {
             backend_kind,
             backend: backend.manager,
@@ -113,7 +114,7 @@ impl MainState {
             available_versions: VersionCache::default(),
             updates: Vec::new(),
             security_findings: HashMap::new(),
-            operation_queue: OperationQueue::default(),
+            operation_queue,
             notices: Vec::new(),
             next_notice_id: 0,
             overlay: None,
