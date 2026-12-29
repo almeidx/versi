@@ -1,7 +1,7 @@
 //! How a shell is set up for the backend, shown by Settings and by onboarding.
 
 use iced::widget::{row, text};
-use iced::{Alignment, Element};
+use iced::{Alignment, Element, Length};
 
 use crate::icon;
 use crate::message::Message;
@@ -29,9 +29,10 @@ pub fn status(shell: &ShellSetup) -> Element<'_, Message> {
         ShellStatus::NotConfigured => text("Not configured").style(theme::warning_text),
         ShellStatus::CheckFailed => text("Could not check").style(theme::warning_text),
         ShellStatus::Configuring => muted("Configuring…"),
-        ShellStatus::ConfigureFailed(error) => {
-            text(format!("Failed: {error}")).style(theme::danger_text)
-        }
+        // An error can wrap; filling what the button leaves keeps the button its full size.
+        ShellStatus::ConfigureFailed(error) => text(format!("Failed: {error}"))
+            .width(Length::Fill)
+            .style(theme::danger_text),
     };
     if !shell.status.can_configure() {
         return status.into();

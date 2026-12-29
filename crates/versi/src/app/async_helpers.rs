@@ -7,6 +7,9 @@ use crate::error::AppError;
 /// How long one attempt at a backend query or remote fetch may take.
 pub(super) const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long installing a Node version or a backend may take.
+pub(super) const INSTALL_TIMEOUT: Duration = Duration::from_mins(10);
+
 pub(super) async fn run_with_timeout<T, E>(
     timeout: Duration,
     timeout_operation: &'static str,

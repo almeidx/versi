@@ -19,9 +19,8 @@ use crate::plan;
 use crate::state::{AppState, Modal, Operation, Overlay};
 
 use super::Versi;
-use super::async_helpers::run_with_timeout;
+use super::async_helpers::{INSTALL_TIMEOUT, run_with_timeout};
 
-const INSTALL_TIMEOUT: Duration = Duration::from_mins(10);
 const EXCLUSIVE_TIMEOUT: Duration = Duration::from_mins(1);
 
 impl Versi {

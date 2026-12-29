@@ -14,7 +14,7 @@ pub use environment::{EnvironmentState, RefreshSpinner};
 pub use fetch::FetchState;
 pub use main::{MainState, NetworkStatus, RemoteData, RemoteKind, Update};
 pub use modal::Modal;
-pub use onboarding::{OnboardingState, OnboardingStep};
+pub use onboarding::{BackendInstall, OnboardingState, OnboardingStep};
 pub use operations::{Operation, OperationQueue};
 pub use selection::Selection;
 pub use shell::{ShellChange, ShellSetup, ShellSetupState, ShellStatus, ShellWrite, ShellWriter};

@@ -86,6 +86,14 @@ impl ShellSetupState {
         self.check.start(request)
     }
 
+    /// Forgets the shells, for when another backend is chosen. The results of a check in flight
+    /// stay stale even if the first backend is chosen again.
+    pub fn reset(&mut self) {
+        self.check.cancel();
+        self.shells.clear();
+        self.written_since_check.clear();
+    }
+
     /// Takes the results of check `request_seq`, unless it is stale. `status_of` is asked only
     /// about the shells whose result counts: one that is being configured keeps its status, and
     /// one whose setup ended during the check has the outcome of that, even if it was not listed

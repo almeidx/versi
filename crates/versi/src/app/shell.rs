@@ -1053,6 +1053,7 @@ mod tests {
     fn choosing_another_backend_in_onboarding_forgets_the_shells_of_the_first() {
         let mut app = test_app();
         app.state = AppState::Onboarding(Box::default());
+        let _ = app.update(Message::OnboardingNext);
         let _ = app.update(Message::OnboardingSelectBackend(BackendKind::Fnm));
         let _ = app.check_shell_setup();
         let results = [(
