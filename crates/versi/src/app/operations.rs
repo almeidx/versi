@@ -1,8 +1,9 @@
 //! Install, uninstall and set-default operations, and the quick actions built from them.
 //!
 //! Every operation goes through the queue: installs run concurrently, uninstall and set-default
-//! run one at a time once no install is active. A quick action queues several operations and
-//! tracks them as a [`Batch`]; the first failure cancels whatever the batch has not started.
+//! run one at a time once no install is active. A quick action queues several operations as a
+//! batch; the first failure cancels whatever the batch has not started, except for operations
+//! the user also asked for on their own.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,9 +13,10 @@ use iced::futures::SinkExt;
 use versi_backend::{BackendError, NodeVersion, VersionManager};
 
 use crate::error::AppError;
+use crate::format::count;
 use crate::message::Message;
 use crate::plan;
-use crate::state::{AppState, Batch, Modal, Operation, Overlay};
+use crate::state::{AppState, Modal, Operation, Overlay};
 
 use super::Versi;
 use super::async_helpers::run_with_timeout;
@@ -142,39 +144,24 @@ impl Versi {
     /// Stops the batch after the operations that are already running.
     pub(super) fn handle_cancel_batch(&mut self) {
         if let AppState::Main(state) = &mut self.state {
-            state.cancel_batch();
+            state.operation_queue.cancel_batch();
         }
     }
 
     fn run_step(&mut self, step: Operation) -> Task<Message> {
-        self.enqueue(vec![step]);
+        if let AppState::Main(state) = &mut self.state {
+            state.operation_queue.enqueue(step);
+        }
         self.start_next_operations()
     }
 
     /// Queues `steps` as a batch that the status bar shows under `label`. They join the batch
     /// in progress if there is one; a single step runs on its own.
     fn run_batch(&mut self, label: &'static str, steps: Vec<Operation>) -> Task<Message> {
-        let steps = self.enqueue(steps);
-        if let AppState::Main(state) = &mut self.state
-            && steps.len() > 1
-        {
-            match &mut state.batch {
-                Some(batch) => batch.extend(steps),
-                None => state.batch = Some(Batch::new(label, steps)),
-            }
+        if let AppState::Main(state) = &mut self.state {
+            state.operation_queue.enqueue_batch(label, steps);
         }
         self.start_next_operations()
-    }
-
-    /// Queues `steps`, skipping ones already queued or running. Returns the steps it queued.
-    fn enqueue(&mut self, steps: Vec<Operation>) -> Vec<Operation> {
-        let AppState::Main(state) = &mut self.state else {
-            return Vec::new();
-        };
-        steps
-            .into_iter()
-            .filter(|step| state.operation_queue.enqueue(*step))
-            .collect()
     }
 
     fn start_next_operations(&mut self) -> Task<Message> {
@@ -211,25 +198,8 @@ impl Versi {
         if let AppState::Main(state) = &mut self.state {
             // Only a running operation can be the batch's step. A report left over from before a
             // backend switch counts only if this queue is running the same operation again.
-            let in_batch = state.operation_queue.complete(&operation)
-                && state
-                    .batch
-                    .as_mut()
-                    .is_some_and(|batch| batch.finish(&operation));
-            let skipped = if in_batch && result.is_err() {
-                state.cancel_batch()
-            } else {
-                if state
-                    .batch
-                    .as_ref()
-                    .is_some_and(|batch| batch.remaining.is_empty())
-                {
-                    state.batch = None;
-                }
-                0
-            };
-
             if let Err(error) = result {
+                let skipped = state.operation_queue.fail(&operation);
                 let action = match operation {
                     Operation::Install { version } => format!("install {version}"),
                     Operation::Uninstall { version } => format!("uninstall {version}"),
@@ -240,11 +210,16 @@ impl Versi {
                     other => other.to_string(),
                 };
                 let skipped = if skipped > 0 {
-                    format!(" The remaining {skipped} steps were skipped.")
+                    format!(
+                        " Skipped {} that had not started.",
+                        count(skipped, "step", "steps")
+                    )
                 } else {
                     String::new()
                 };
                 state.report_error(format!("Failed to {action}: {reason}.{skipped}"));
+            } else {
+                state.operation_queue.complete(&operation);
             }
         }
 
@@ -323,10 +298,35 @@ fn run_install(backend: Arc<dyn VersionManager>, version: NodeVersion) -> Task<M
 mod tests {
     use super::super::test_app;
     use super::*;
-    use crate::test_fixtures::installed;
+    use crate::state::RemoteData;
+    use crate::test_fixtures::{installed, remote};
 
     fn version(text: &str) -> NodeVersion {
         text.parse().expect("test version should parse")
+    }
+
+    /// An app with `default` and `others` installed that offers v22.8.0 as an update.
+    fn app_with_update(default: &str, others: &[&str]) -> Versi {
+        let mut app = test_app();
+        let state = app.main_state_mut();
+        let mut versions = vec![installed(default, true)];
+        versions.extend(others.iter().map(|version| installed(version, false)));
+        state.env.update_versions(versions);
+        state
+            .available_versions
+            .store(RemoteData::Versions(vec![remote("v22.8.0", None)]));
+        app.refresh_derived();
+        app
+    }
+
+    fn update_all_and_remove_old(app: &mut Versi) {
+        let _ = app.update(Message::OpenUpdateAll);
+        let _ = app.update(Message::UpdateAllRemoveOldToggled(true));
+        let _ = app.update(Message::ConfirmUpdateAll);
+    }
+
+    fn running(app: &Versi) -> Vec<Operation> {
+        app.main_state().operation_queue.running().collect()
     }
 
     fn failure() -> Result<(), AppError> {
@@ -366,12 +366,12 @@ mod tests {
         ];
 
         let _ = app.run_batch("Updating", steps);
-        assert!(app.main_state().batch.is_some());
+        assert!(app.main_state().operation_queue.batch().is_some());
 
         let _ = app.handle_operation_complete(Operation::Install { version: new }, failure());
 
         let state = app.main_state();
-        assert!(state.batch.is_none());
+        assert!(state.operation_queue.batch().is_none());
         assert_eq!(state.operation_queue.len(), 0);
         assert_eq!(state.notices.len(), 1);
         let message = &state.notices[0].message;
@@ -405,7 +405,7 @@ mod tests {
         );
         let _ = app.handle_operation_complete(Operation::Uninstall { version: old }, Ok(()));
 
-        assert!(app.main_state().batch.is_none());
+        assert!(app.main_state().operation_queue.batch().is_none());
     }
 
     #[test]
@@ -425,7 +425,7 @@ mod tests {
         app.handle_cancel_batch();
 
         let state = app.main_state();
-        assert!(state.batch.is_none());
+        assert!(state.operation_queue.batch().is_none());
         let queue = &state.operation_queue;
         assert_eq!(
             queue.active_operation_for(new),
@@ -433,6 +433,90 @@ mod tests {
         );
         assert!(queue.contains(&Operation::Uninstall { version: other }));
         assert!(!queue.contains(&Operation::Uninstall { version: old }));
+    }
+
+    #[test]
+    fn update_all_removes_nothing_when_an_install_started_before_it_fails() {
+        let mut app = app_with_update("v20.0.0", &["v22.3.0", "v22.1.0"]);
+        let install = Operation::Install {
+            version: version("v22.8.0"),
+        };
+
+        let _ = app.update(Message::StartInstall(install.version()));
+        update_all_and_remove_old(&mut app);
+        let _ = app.update(Message::OperationComplete {
+            operation: install,
+            result: failure(),
+        });
+
+        assert_eq!(running(&app), []);
+        assert_eq!(app.main_state().operation_queue.len(), 0);
+    }
+
+    #[test]
+    fn update_all_does_not_remove_the_only_old_version_when_an_install_queued_before_it_fails() {
+        let mut app = app_with_update("v20.0.0", &["v22.3.0", "v18.0.0"]);
+        let uninstall = Operation::Uninstall {
+            version: version("v18.0.0"),
+        };
+        let install = Operation::Install {
+            version: version("v22.8.0"),
+        };
+
+        let _ = app.update(Message::RequestUninstall(uninstall.version()));
+        let _ = app.update(Message::StartInstall(install.version()));
+        update_all_and_remove_old(&mut app);
+        let _ = app.update(Message::OperationComplete {
+            operation: uninstall,
+            result: Ok(()),
+        });
+        assert_eq!(running(&app), [install]);
+        let _ = app.update(Message::OperationComplete {
+            operation: install,
+            result: failure(),
+        });
+
+        assert_eq!(running(&app), []);
+    }
+
+    #[test]
+    fn updating_a_major_leaves_the_default_when_an_install_started_before_it_fails() {
+        let mut app = app_with_update("v22.3.0", &[]);
+        let install = Operation::Install {
+            version: version("v22.8.0"),
+        };
+
+        let _ = app.update(Message::StartInstall(install.version()));
+        let _ = app.update(Message::UpdateMajor(22));
+        let _ = app.update(Message::OperationComplete {
+            operation: install,
+            result: failure(),
+        });
+
+        assert_eq!(running(&app), []);
+    }
+
+    #[test]
+    fn cancelling_a_batch_keeps_the_steps_the_user_also_asked_for_on_their_own() {
+        let mut app = app_with_update("v20.0.0", &["v22.3.0", "v22.2.0", "v22.1.0"]);
+        let install = Operation::Install {
+            version: version("v18.0.0"),
+        };
+        let uninstall = |text| Operation::Uninstall {
+            version: version(text),
+        };
+
+        let _ = app.update(Message::StartInstall(install.version()));
+        let _ = app.update(Message::RequestUninstall(version("v22.1.0")));
+        update_all_and_remove_old(&mut app);
+        let _ = app.update(Message::RequestUninstall(version("v22.2.0")));
+        let _ = app.update(Message::CancelBatch);
+
+        let queue = &app.main_state().operation_queue;
+        assert!(queue.contains(&install));
+        assert!(queue.contains(&uninstall("v22.1.0")));
+        assert!(queue.contains(&uninstall("v22.2.0")));
+        assert_eq!(queue.len(), 3);
     }
 
     #[test]
@@ -449,7 +533,8 @@ mod tests {
         let _ = app.handle_operation_complete(second, failure());
 
         let state = app.main_state();
-        assert_eq!(state.batch.as_ref().map(Batch::done), Some(0));
+        let batch = state.operation_queue.batch();
+        assert_eq!(batch.map(|batch| batch.done), Some(0));
         assert!(state.operation_queue.contains(&second));
         assert_eq!(state.notices.len(), 1);
     }
@@ -484,7 +569,7 @@ mod tests {
         let _ = app.handle_operation_complete(Operation::Install { version: new }, failure());
 
         let state = app.main_state();
-        assert!(state.batch.is_none());
+        assert!(state.operation_queue.batch().is_none());
         assert_eq!(state.operation_queue.len(), 0);
     }
 }

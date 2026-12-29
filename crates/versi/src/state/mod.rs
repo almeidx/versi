@@ -1,4 +1,3 @@
-mod batch;
 mod environment;
 mod fetch;
 mod main;
@@ -9,7 +8,6 @@ mod selection;
 mod shell;
 mod ui;
 
-pub use batch::Batch;
 pub use environment::{EnvironmentState, RefreshSpinner};
 pub use fetch::FetchState;
 pub use main::{AppUpdateState, MainState, NetworkStatus, RemoteData, RemoteKind, Update};

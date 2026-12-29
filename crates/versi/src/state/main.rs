@@ -15,8 +15,8 @@ use crate::error::AppError;
 use crate::version_query;
 
 use super::{
-    Batch, ContextMenu, EnvironmentState, FetchState, MenuTarget, Notice, OperationQueue, Overlay,
-    Page, RefreshSpinner, Selection, ShellSetupState,
+    ContextMenu, EnvironmentState, FetchState, MenuTarget, Notice, OperationQueue, Overlay, Page,
+    RefreshSpinner, Selection, ShellSetupState,
 };
 
 pub struct MainState {
@@ -34,7 +34,6 @@ pub struct MainState {
     /// Installed versions that are end-of-life or match a security advisory.
     pub security_findings: HashMap<NodeVersion, VersionSecurityFinding>,
     pub operation_queue: OperationQueue,
-    pub batch: Option<Batch>,
     pub notices: Vec<Notice>,
     next_notice_id: usize,
     pub overlay: Option<Overlay>,
@@ -115,7 +114,6 @@ impl MainState {
             updates: Vec::new(),
             security_findings: HashMap::new(),
             operation_queue: OperationQueue::default(),
-            batch: None,
             notices: Vec::new(),
             next_notice_id: 0,
             overlay: None,
@@ -256,16 +254,6 @@ impl MainState {
                 !self.hide_installed || !self.env.installed_set.contains(&remote.version)
             })
             .collect()
-    }
-
-    /// Ends the batch, dropping its steps that have not started. Returns how many those were.
-    pub fn cancel_batch(&mut self) -> usize {
-        let Some(batch) = self.batch.take() else {
-            return 0;
-        };
-        self.operation_queue
-            .remove_pending_matching(|pending| batch.remaining.contains(pending))
-            .len()
     }
 }
 

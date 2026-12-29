@@ -22,10 +22,56 @@ impl Operation {
 
 /// Installs run concurrently; uninstall and set-default are exclusive and run one at a time
 /// while no install is active. Pending operations start in the order they were queued.
+///
+/// A quick action queues its steps as a batch; the first one that fails takes the steps that
+/// have not started with it.
 #[derive(Debug, Default)]
 pub struct OperationQueue {
     running: Running,
-    pending: VecDeque<Operation>,
+    pending: VecDeque<Step>,
+    /// Read only while a step is claimed by the batch: that alone says one is in progress.
+    batch: Batch,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    operation: Operation,
+    claim: Claim,
+}
+
+/// What a step was queued for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Claim {
+    /// Runs whatever becomes of the batch: the user asked for it on its own, it is the only
+    /// step of a quick action, or it was running when its batch was cancelled.
+    User,
+    /// The batch alone, which takes the step with it when it is cancelled.
+    Batch,
+    Both,
+}
+
+impl Claim {
+    fn in_batch(self) -> bool {
+        matches!(self, Self::Batch | Self::Both)
+    }
+}
+
+/// The quick actions in progress, tracked as one unit.
+#[derive(Debug, Default)]
+struct Batch {
+    label: &'static str,
+    /// How many of its steps have finished.
+    done: usize,
+}
+
+/// How far the batch is.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BatchProgress {
+    /// Shown in the status bar, e.g. "Updating".
+    pub label: &'static str,
+    pub done: usize,
+    /// Always more than `done`: a batch ends with its last step.
+    pub total: usize,
 }
 
 #[derive(Debug, Default)]
@@ -37,21 +83,29 @@ enum Running {
         first: Install,
         rest: Vec<Install>,
     },
-    Uninstall(NodeVersion),
-    SetDefault(NodeVersion),
+    Uninstall {
+        version: NodeVersion,
+        claim: Claim,
+    },
+    SetDefault {
+        version: NodeVersion,
+        claim: Claim,
+    },
 }
 
 #[derive(Debug)]
 struct Install {
     version: NodeVersion,
+    claim: Claim,
     /// `None` until the backend reports any.
     progress: Option<InstallProgress>,
 }
 
 impl Install {
-    fn new(version: NodeVersion) -> Self {
+    fn new(version: NodeVersion, claim: Claim) -> Self {
         Self {
             version,
+            claim,
             progress: None,
         }
     }
@@ -59,25 +113,73 @@ impl Install {
 
 impl OperationQueue {
     /// Whether `operation` is queued or running.
+    #[cfg(test)]
     pub fn contains(&self, operation: &Operation) -> bool {
-        self.pending.contains(operation) || self.running().any(|running| running == *operation)
+        self.steps().any(|step| step.operation == *operation)
     }
 
     pub fn has_pending_for_version(&self, version: NodeVersion) -> bool {
-        self.pending.iter().any(|op| op.version() == version)
+        self.pending
+            .iter()
+            .any(|step| step.operation.version() == version)
     }
 
     pub fn running(&self) -> impl Iterator<Item = Operation> {
+        self.running_steps().map(|step| step.operation)
+    }
+
+    fn running_steps(&self) -> impl Iterator<Item = Step> {
         let exclusive = match self.running {
             Running::Idle | Running::Installs { .. } => None,
-            Running::Uninstall(version) => Some(Operation::Uninstall { version }),
-            Running::SetDefault(version) => Some(Operation::SetDefault { version }),
+            Running::Uninstall { version, claim } => Some(Step {
+                operation: Operation::Uninstall { version },
+                claim,
+            }),
+            Running::SetDefault { version, claim } => Some(Step {
+                operation: Operation::SetDefault { version },
+                claim,
+            }),
         };
         self.installs()
-            .map(|install| Operation::Install {
-                version: install.version,
+            .map(|install| Step {
+                operation: Operation::Install {
+                    version: install.version,
+                },
+                claim: install.claim,
             })
             .chain(exclusive)
+    }
+
+    /// The steps that have not finished.
+    fn steps(&self) -> impl Iterator<Item = Step> {
+        self.running_steps().chain(self.pending.iter().copied())
+    }
+
+    /// The claims on the steps that have not finished.
+    fn claims_mut(&mut self) -> impl Iterator<Item = (Operation, &mut Claim)> {
+        let (installs, exclusive) = match &mut self.running {
+            Running::Idle => (None, None),
+            Running::Installs { first, rest } => (Some(iter::once(first).chain(rest)), None),
+            Running::Uninstall { version, claim } => {
+                let operation = Operation::Uninstall { version: *version };
+                (None, Some((operation, claim)))
+            }
+            Running::SetDefault { version, claim } => {
+                let operation = Operation::SetDefault { version: *version };
+                (None, Some((operation, claim)))
+            }
+        };
+        let installs = installs.into_iter().flatten().map(|install| {
+            let operation = Operation::Install {
+                version: install.version,
+            };
+            (operation, &mut install.claim)
+        });
+        let pending = self
+            .pending
+            .iter_mut()
+            .map(|step| (step.operation, &mut step.claim));
+        installs.chain(exclusive).chain(pending)
     }
 
     fn installs(&self) -> impl Iterator<Item = &Install> {
@@ -116,45 +218,80 @@ impl OperationQueue {
         self.pending.len() + self.running().count()
     }
 
-    /// Queues `op` unless it is already queued or running. Returns whether it did.
-    pub fn enqueue(&mut self, op: Operation) -> bool {
-        let is_new = !self.contains(&op);
-        if is_new {
-            self.pending.push_back(op);
-        }
-        is_new
+    /// The quick actions in progress, if any.
+    pub fn batch(&self) -> Option<BatchProgress> {
+        let left = self.steps().filter(|step| step.claim.in_batch()).count();
+        let Batch { label, done } = self.batch;
+        (left > 0).then_some(BatchProgress {
+            label,
+            done,
+            total: done + left,
+        })
     }
 
-    pub fn remove_pending_matching(
-        &mut self,
-        predicate: impl Fn(&Operation) -> bool,
-    ) -> Vec<Operation> {
-        let (removed, kept): (Vec<_>, Vec<_>) =
-            self.pending.drain(..).partition(|op| predicate(op));
-        self.pending = kept.into();
-        removed
+    /// Queues an operation the user asked for on its own.
+    pub fn enqueue(&mut self, operation: Operation) {
+        self.claim(operation, Claim::User);
+    }
+
+    /// Queues the steps of a quick action, which join the batch in progress or start one under
+    /// `label`. No other step depends on a single one, so that is queued on its own.
+    pub fn enqueue_batch(&mut self, label: &'static str, steps: Vec<Operation>) {
+        let claim = if steps.len() > 1 {
+            if self.batch().is_none() {
+                self.batch = Batch { label, done: 0 };
+            }
+            Claim::Batch
+        } else {
+            Claim::User
+        };
+        for operation in steps {
+            self.claim(operation, claim);
+        }
+    }
+
+    /// Queues `operation`, or adds `claim` to it when it is already queued or running.
+    fn claim(&mut self, operation: Operation, claim: Claim) {
+        if let Some((_, held)) = self.claims_mut().find(|(other, _)| *other == operation) {
+            if *held != claim {
+                *held = Claim::Both;
+            }
+        } else {
+            self.pending.push_back(Step { operation, claim });
+        }
+    }
+
+    /// Ends the batch, dropping the steps only it asked for that have not started. Returns how
+    /// many those were.
+    pub fn cancel_batch(&mut self) -> usize {
+        let queued = self.pending.len();
+        self.pending.retain(|step| step.claim != Claim::Batch);
+        for (_, claim) in self.claims_mut() {
+            *claim = Claim::User;
+        }
+        queued - self.pending.len()
     }
 
     /// Makes active, and returns, what may start now: every install at the front of the
     /// queue, or, when no install is running, the exclusive operation at the front.
     pub fn start_next(&mut self) -> Vec<Operation> {
         let mut started = Vec::new();
-        while let Some(&operation) = self.pending.front() {
+        while let Some(&Step { operation, claim }) = self.pending.front() {
             match (&mut self.running, operation) {
                 (Running::Idle, Operation::Install { version }) => {
                     self.running = Running::Installs {
-                        first: Install::new(version),
+                        first: Install::new(version, claim),
                         rest: Vec::new(),
                     };
                 }
                 (Running::Installs { rest, .. }, Operation::Install { version }) => {
-                    rest.push(Install::new(version));
+                    rest.push(Install::new(version, claim));
                 }
                 (Running::Idle, Operation::Uninstall { version }) => {
-                    self.running = Running::Uninstall(version);
+                    self.running = Running::Uninstall { version, claim };
                 }
                 (Running::Idle, Operation::SetDefault { version }) => {
-                    self.running = Running::SetDefault(version);
+                    self.running = Running::SetDefault { version, claim };
                 }
                 _ => break,
             }
@@ -164,35 +301,62 @@ impl OperationQueue {
         started
     }
 
-    /// Ends `operation`. Returns whether it was running; if not, nothing changes.
+    /// Ends `operation`, which succeeded. Returns whether it was running; if not, nothing
+    /// changes.
     pub fn complete(&mut self, operation: &Operation) -> bool {
-        match (&mut self.running, *operation) {
-            (Running::Installs { first, rest }, Operation::Install { version }) => {
-                if let Some(index) = rest.iter().position(|install| install.version == version) {
-                    rest.remove(index);
-                } else if first.version != version {
-                    return false;
-                } else if rest.is_empty() {
+        let Some(claim) = self.end(operation) else {
+            return false;
+        };
+        if claim.in_batch() {
+            self.batch.done += 1;
+        }
+        true
+    }
+
+    /// Ends `operation`, which failed, and cancels the batch if it was a step of it. Returns
+    /// how many steps that dropped. Nothing changes if `operation` was not running.
+    pub fn fail(&mut self, operation: &Operation) -> usize {
+        if self.end(operation).is_some_and(Claim::in_batch) {
+            self.cancel_batch()
+        } else {
+            0
+        }
+    }
+
+    /// Takes `operation` out of the running ones. Returns its claim if it was one of them.
+    fn end(&mut self, operation: &Operation) -> Option<Claim> {
+        let ended = operation.version();
+        match (&mut self.running, operation) {
+            (Running::Installs { first, rest }, Operation::Install { .. }) => {
+                if let Some(index) = rest.iter().position(|install| install.version == ended) {
+                    return Some(rest.remove(index).claim);
+                }
+                if first.version != ended {
+                    return None;
+                }
+                let claim = first.claim;
+                if rest.is_empty() {
                     self.running = Running::Idle;
                 } else {
                     *first = rest.remove(0);
                 }
+                Some(claim)
             }
-            (Running::Uninstall(running), Operation::Uninstall { version })
-            | (Running::SetDefault(running), Operation::SetDefault { version })
-                if *running == version =>
+            (&mut Running::Uninstall { version, claim }, Operation::Uninstall { .. })
+            | (&mut Running::SetDefault { version, claim }, Operation::SetDefault { .. })
+                if version == ended =>
             {
                 self.running = Running::Idle;
+                Some(claim)
             }
-            _ => return false,
+            _ => None,
         }
-        true
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Operation, OperationQueue};
+    use super::{BatchProgress, Operation, OperationQueue};
     use versi_backend::{InstallProgress, NodeVersion};
 
     fn install(major: u32) -> Operation {
@@ -260,15 +424,17 @@ mod tests {
     #[test]
     fn an_operation_already_queued_or_running_is_refused() {
         let mut queue = queue(&[install(22), uninstall(18)]);
-        assert!(!queue.enqueue(install(22)));
-        assert!(!queue.enqueue(uninstall(18)));
+        queue.enqueue(install(22));
+        queue.enqueue(uninstall(18));
+        assert_eq!(queue.len(), 2);
 
         queue.start_next();
-        assert!(!queue.enqueue(install(22)));
+        queue.enqueue(install(22));
+        assert_eq!(queue.len(), 2);
 
         queue.complete(&install(22));
         queue.start_next();
-        assert!(!queue.enqueue(uninstall(18)));
+        queue.enqueue(uninstall(18));
         assert_eq!(queue.len(), 1);
     }
 
@@ -311,12 +477,91 @@ mod tests {
     }
 
     #[test]
-    fn remove_pending_matching_keeps_the_order_of_the_rest() {
-        let mut queue = queue(&[install(22), uninstall(18), install(16)]);
+    fn cancelling_a_batch_keeps_the_order_of_the_rest() {
+        let mut queue = queue(&[uninstall(18)]);
+        queue.enqueue_batch("Updating", vec![install(22), uninstall(20)]);
+        queue.enqueue(uninstall(16));
 
-        let removed = queue.remove_pending_matching(|op| matches!(op, Operation::Install { .. }));
+        assert_eq!(queue.cancel_batch(), 2);
 
-        assert_eq!(removed, vec![install(22), install(16)]);
+        assert_eq!(queue.start_next(), [uninstall(18)]);
+        queue.complete(&uninstall(18));
+        assert_eq!(queue.start_next(), [uninstall(16)]);
+        assert_eq!(queue.len(), 1);
+    }
+
+    #[test]
+    fn batch_progress_counts_each_step_once_until_the_last_one_ends_the_batch() {
+        let progress = |done, total| {
+            Some(BatchProgress {
+                label: "Updating",
+                done,
+                total,
+            })
+        };
+        let mut queue = queue(&[install(22)]);
+        queue.start_next();
+
+        queue.enqueue_batch("Updating", vec![install(22), uninstall(20)]);
+        assert_eq!(queue.batch(), progress(0, 2));
+        queue.enqueue(install(16));
+        queue.enqueue_batch("Removing", vec![uninstall(20), uninstall(18)]);
+        assert_eq!(queue.batch(), progress(0, 3));
+
+        for (step, expected) in [
+            (install(22), progress(1, 3)),
+            (uninstall(20), progress(2, 3)),
+            (install(16), progress(2, 3)),
+            (uninstall(18), None),
+        ] {
+            queue.start_next();
+            assert!(queue.complete(&step));
+            assert_eq!(queue.batch(), expected);
+        }
+    }
+
+    #[test]
+    fn a_new_batch_starts_its_own_count_under_its_own_label() {
+        let mut queue = OperationQueue::default();
+        queue.enqueue_batch("Updating", vec![install(22), uninstall(20)]);
+        queue.start_next();
+        queue.complete(&install(22));
+        queue.cancel_batch();
+
+        queue.enqueue_batch("Removing", vec![uninstall(18), uninstall(16)]);
+
+        let expected = BatchProgress {
+            label: "Removing",
+            done: 0,
+            total: 2,
+        };
+        assert_eq!(queue.batch(), Some(expected));
+    }
+
+    #[test]
+    fn a_quick_action_with_a_single_step_outlives_the_batch_in_progress() {
+        let mut queue = OperationQueue::default();
+        queue.enqueue_batch("Updating", vec![install(22), uninstall(20)]);
+        queue.start_next();
+        queue.enqueue_batch("Removing", vec![uninstall(18)]);
+
+        assert_eq!(queue.fail(&install(22)), 1);
+
+        assert_eq!(queue.start_next(), [uninstall(18)]);
+    }
+
+    #[test]
+    fn a_step_that_outlives_its_cancelled_batch_does_not_count_in_the_next_one() {
+        let mut queue = OperationQueue::default();
+        queue.enqueue_batch("Updating", vec![install(22), uninstall(20)]);
+        queue.start_next();
+        queue.cancel_batch();
+        queue.enqueue_batch("Removing", vec![uninstall(18), uninstall(16)]);
+
+        assert_eq!(queue.fail(&install(22)), 0);
+
+        let batch = queue.batch().expect("the second batch goes on");
+        assert_eq!((batch.done, batch.total), (0, 2));
         assert_eq!(queue.start_next(), [uninstall(18)]);
     }
 }

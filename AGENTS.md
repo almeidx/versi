@@ -52,7 +52,9 @@ a behavioral reference without leaking its command syntax into shared crates.
   Installs may run concurrently; uninstall and set-default are exclusive. Quick
   actions (Update All, Clean Up, per-major update and removal) queue their steps
   as one batch, one started meanwhile joins it, and the first failed step
-  cancels the steps that have not started.
+  cancels the steps that have not started, except those the user also asked for
+  on their own. A quick action with a single step is queued on its own and joins
+  no batch.
 - Quick actions never uninstall the default version unless the user named it
   explicitly in a confirmation dialog.
 - Preserve typed errors through backend, shell, platform, and application
