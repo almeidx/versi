@@ -20,13 +20,16 @@ impl Operation {
     }
 }
 
-/// Installs run concurrently; uninstall and set-default are exclusive and run one at a time
-/// while no install is active. Pending operations start in the order they were queued.
+/// Installs run concurrently, unless the backend holds a single version; uninstall and
+/// set-default are exclusive and run one at a time while no install is active. Pending
+/// operations start in the order they were queued.
 ///
 /// A quick action queues its steps as a batch; the first one that fails takes the steps that
 /// have not started with it.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct OperationQueue {
+    /// Whether each install replaces the previous one, so that two must never overlap.
+    single_version: bool,
     running: Running,
     pending: VecDeque<Step>,
     /// Read only while a step is claimed by the batch: that alone says one is in progress.
@@ -74,9 +77,8 @@ pub struct BatchProgress {
     pub total: usize,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 enum Running {
-    #[default]
     Idle,
     /// At least one install, in the order they started.
     Installs {
@@ -112,6 +114,16 @@ impl Install {
 }
 
 impl OperationQueue {
+    /// An empty queue for a backend whose `VersionManager::single_version` is `single_version`.
+    pub fn new(single_version: bool) -> Self {
+        Self {
+            single_version,
+            running: Running::Idle,
+            pending: VecDeque::new(),
+            batch: Batch::default(),
+        }
+    }
+
     /// Whether `operation` is queued or running.
     #[cfg(test)]
     pub fn contains(&self, operation: &Operation) -> bool {
@@ -273,7 +285,8 @@ impl OperationQueue {
     }
 
     /// Makes active, and returns, what may start now: every install at the front of the
-    /// queue, or, when no install is running, the exclusive operation at the front.
+    /// queue, or, when no install is running, the exclusive operation at the front. With a
+    /// single-version backend an install is exclusive too.
     pub fn start_next(&mut self) -> Vec<Operation> {
         let mut started = Vec::new();
         while let Some(&Step { operation, claim }) = self.pending.front() {
@@ -284,7 +297,9 @@ impl OperationQueue {
                         rest: Vec::new(),
                     };
                 }
-                (Running::Installs { rest, .. }, Operation::Install { version }) => {
+                (Running::Installs { rest, .. }, Operation::Install { version })
+                    if !self.single_version =>
+                {
                     rest.push(Install::new(version, claim));
                 }
                 (Running::Idle, Operation::Uninstall { version }) => {
@@ -372,7 +387,7 @@ mod tests {
     }
 
     fn queue(operations: &[Operation]) -> OperationQueue {
-        let mut queue = OperationQueue::default();
+        let mut queue = OperationQueue::new(false);
         for operation in operations {
             queue.enqueue(*operation);
         }
@@ -522,7 +537,7 @@ mod tests {
 
     #[test]
     fn a_new_batch_starts_its_own_count_under_its_own_label() {
-        let mut queue = OperationQueue::default();
+        let mut queue = OperationQueue::new(false);
         queue.enqueue_batch("Updating", vec![install(22), uninstall(20)]);
         queue.start_next();
         queue.complete(&install(22));
@@ -540,7 +555,7 @@ mod tests {
 
     #[test]
     fn a_quick_action_with_a_single_step_outlives_the_batch_in_progress() {
-        let mut queue = OperationQueue::default();
+        let mut queue = OperationQueue::new(false);
         queue.enqueue_batch("Updating", vec![install(22), uninstall(20)]);
         queue.start_next();
         queue.enqueue_batch("Removing", vec![uninstall(18)]);
@@ -552,7 +567,7 @@ mod tests {
 
     #[test]
     fn a_step_that_outlives_its_cancelled_batch_does_not_count_in_the_next_one() {
-        let mut queue = OperationQueue::default();
+        let mut queue = OperationQueue::new(false);
         queue.enqueue_batch("Updating", vec![install(22), uninstall(20)]);
         queue.start_next();
         queue.cancel_batch();
