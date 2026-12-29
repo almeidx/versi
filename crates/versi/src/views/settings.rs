@@ -108,7 +108,7 @@ fn general<'a>(state: &'a MainState, settings: &'a AppSettings) -> Element<'a, M
 }
 
 fn tray(settings: &AppSettings) -> Element<'_, Message> {
-    let keeps_running = settings.tray_behavior == TrayBehavior::AlwaysRunning;
+    let keeps_running = matches!(settings.tray_behavior, TrayBehavior::AlwaysRunning { .. });
     let has_tray = settings.tray_behavior != TrayBehavior::Disabled;
 
     section(
@@ -117,7 +117,7 @@ fn tray(settings: &AppSettings) -> Element<'_, Message> {
             field(
                 "Tray icon",
                 dropdown(
-                    &TrayBehavior::ALL,
+                    settings.tray_behavior.choices(),
                     settings.tray_behavior,
                     Message::TrayBehaviorChanged,
                 ),
@@ -135,10 +135,17 @@ fn tray(settings: &AppSettings) -> Element<'_, Message> {
                 column![
                     widgets::check(
                         "Launch at login",
-                        settings.launch_at_login,
-                        keeps_running.then_some(Message::LaunchAtLoginToggled),
+                        settings.tray_behavior.launches_at_login(),
+                        keeps_running.then_some(|launch_at_login| {
+                            Message::TrayBehaviorChanged(TrayBehavior::AlwaysRunning {
+                                launch_at_login,
+                            })
+                        }),
                     ),
-                    muted("Available when the tray icon keeps Versi running."),
+                    muted(
+                        "Available when the tray icon keeps Versi running. Otherwise your \
+                         system's autostart settings decide.",
+                    ),
                 ]
                 .spacing(4),
             ),
@@ -242,7 +249,7 @@ impl std::fmt::Display for TrayBehavior {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::WhenWindowOpen => "While the window is open",
-            Self::AlwaysRunning => "Always (keep running when closed)",
+            Self::AlwaysRunning { .. } => "Always (keep running when closed)",
             Self::Disabled => "Never",
         })
     }

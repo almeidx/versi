@@ -95,7 +95,6 @@ pub enum Message {
     PreferredBackendChanged(BackendKind),
     TrayBehaviorChanged(TrayBehavior),
     StartMinimizedToggled(bool),
-    LaunchAtLoginToggled(bool),
     DebugLoggingToggled(bool),
     ClearLogFile,
     RevealLogFile,
@@ -221,7 +220,6 @@ impl Message {
             | Self::PreferredBackendChanged(_)
             | Self::TrayBehaviorChanged(_)
             | Self::StartMinimizedToggled(_)
-            | Self::LaunchAtLoginToggled(_)
             | Self::DebugLoggingToggled(_)
             | Self::ClearLogFile
             | Self::RevealLogFile

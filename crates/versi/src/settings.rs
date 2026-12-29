@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use versi_backend::ShellFlag;
 
+use crate::app::platform;
 use crate::backend_kind::BackendKind;
 use crate::fs_utils::{quarantine_invalid_file, write_atomic};
 
@@ -17,7 +18,6 @@ pub struct AppSettings {
     pub theme: ThemeSetting,
     pub tray_behavior: TrayBehavior,
     pub start_minimized: bool,
-    pub launch_at_login: bool,
 
     #[serde(deserialize_with = "deserialize_backend_shell_options")]
     backend_shell_options: HashMap<BackendKind, ShellFlags>,
@@ -60,8 +60,19 @@ where
 
 impl AppSettings {
     /// Loads the settings; a missing or unreadable file gives the defaults, and one that does
-    /// not parse is moved aside first.
-    pub fn load(path: &Path) -> Self {
+    /// not parse is moved aside first. Launch at login follows the system's `login_entry`.
+    pub fn load(path: &Path, login_entry: &Path) -> Self {
+        let launch_at_login = platform::launches_at_login(login_entry);
+        // With no saved tray choice, an entry Versi made shows what it was. The desktop's own
+        // autostart settings make one whatever the tray does.
+        let unsaved = || Self {
+            tray_behavior: if launch_at_login && platform::is_own_login_entry(login_entry) {
+                TrayBehavior::AlwaysRunning { launch_at_login }
+            } else {
+                TrayBehavior::default()
+            },
+            ..Self::default()
+        };
         let mut settings = match std::fs::read_to_string(path) {
             Ok(content) => serde_json::from_str(&content).unwrap_or_else(|error| {
                 warn_settings_io(&format!(
@@ -69,17 +80,20 @@ impl AppSettings {
                     path.display()
                 ));
                 quarantine_invalid_file(path);
-                Self::default()
+                unsaved()
             }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => unsaved(),
             Err(error) => {
                 warn_settings_io(&format!(
                     "Failed to read settings file at {}: {error}",
                     path.display()
                 ));
-                Self::default()
+                unsaved()
             }
         };
+        if let TrayBehavior::AlwaysRunning { .. } = settings.tray_behavior {
+            settings.tray_behavior = TrayBehavior::AlwaysRunning { launch_at_login };
+        }
 
         if let Some(legacy) = settings.shell_options.take()
             && settings.backend_shell_options.is_empty()
@@ -93,7 +107,21 @@ impl AppSettings {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        write_atomic(path, &serde_json::to_vec_pretty(self)?)
+        write_atomic(path, &self.to_json()?)
+    }
+
+    fn to_json(&self) -> serde_json::Result<Vec<u8>> {
+        /// Older releases read launch at login from a field of its own.
+        #[derive(Serialize)]
+        struct SettingsFile<'a> {
+            #[serde(flatten)]
+            settings: &'a AppSettings,
+            launch_at_login: bool,
+        }
+        serde_json::to_vec_pretty(&SettingsFile {
+            settings: self,
+            launch_at_login: self.tray_behavior.launches_at_login(),
+        })
     }
 
     /// Whether `flag` of `backend`'s shell init line is on: the user's choice, or its default.
@@ -154,16 +182,74 @@ impl ThemeSetting {
     pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
 }
 
+/// When the tray icon shows. Versi offers launch at login only while the icon keeps it running;
+/// otherwise a login entry is the desktop's business.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "TrayBehaviorName", into = "TrayBehaviorName")]
 pub enum TrayBehavior {
     #[default]
+    WhenWindowOpen,
+    AlwaysRunning {
+        launch_at_login: bool,
+    },
+    Disabled,
+}
+
+impl TrayBehavior {
+    pub fn launches_at_login(self) -> bool {
+        matches!(
+            self,
+            Self::AlwaysRunning {
+                launch_at_login: true
+            }
+        )
+    }
+
+    /// What can be chosen from here; staying on keeps launch at login as it is.
+    pub fn choices(self) -> &'static [Self; 3] {
+        const fn choices(launch_at_login: bool) -> [TrayBehavior; 3] {
+            [
+                TrayBehavior::WhenWindowOpen,
+                TrayBehavior::AlwaysRunning { launch_at_login },
+                TrayBehavior::Disabled,
+            ]
+        }
+        if self.launches_at_login() {
+            const { &choices(true) }
+        } else {
+            const { &choices(false) }
+        }
+    }
+}
+
+/// How the settings file spells a [`TrayBehavior`]; the login entry has the rest.
+#[derive(Serialize, Deserialize)]
+enum TrayBehaviorName {
     WhenWindowOpen,
     AlwaysRunning,
     Disabled,
 }
 
-impl TrayBehavior {
-    pub const ALL: [Self; 3] = [Self::WhenWindowOpen, Self::AlwaysRunning, Self::Disabled];
+impl From<TrayBehaviorName> for TrayBehavior {
+    fn from(name: TrayBehaviorName) -> Self {
+        match name {
+            TrayBehaviorName::WhenWindowOpen => Self::WhenWindowOpen,
+            TrayBehaviorName::AlwaysRunning => Self::AlwaysRunning {
+                launch_at_login: false,
+            },
+            TrayBehaviorName::Disabled => Self::Disabled,
+        }
+    }
+}
+
+impl From<TrayBehavior> for TrayBehaviorName {
+    fn from(behavior: TrayBehavior) -> Self {
+        match behavior {
+            TrayBehavior::WhenWindowOpen => Self::WhenWindowOpen,
+            TrayBehavior::AlwaysRunning { .. } => Self::AlwaysRunning,
+            TrayBehavior::Disabled => Self::Disabled,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,11 +306,81 @@ mod tests {
             serde_json::from_value(value).expect("settings JSON should deserialize");
 
         assert_eq!(settings.theme, ThemeSetting::Dark);
-        assert_eq!(settings.tray_behavior, TrayBehavior::AlwaysRunning);
+        assert_eq!(
+            settings.tray_behavior,
+            TrayBehavior::AlwaysRunning {
+                launch_at_login: false
+            }
+        );
         assert!(settings.preferred_backend.is_none());
         assert_eq!(settings.backend_shell_options.len(), 1);
         assert!(settings.shell_flag(BackendKind::Fnm, &flag("resolve_engines", false)));
         assert!(!settings.shell_flag(BackendKind::Fnm, &flag("use_on_cd", true)));
+    }
+
+    #[test]
+    fn unknown_fields_are_skipped_whatever_they_hold() {
+        let temp_dir = tempdir().expect("create temp dir");
+        let settings_path = temp_dir.path().join("settings.json");
+
+        for unknown in ["1e400", r#""\ud800""#] {
+            let content =
+                format!(r#"{{ "theme": "Dark", "tray_behavior": "Disabled", "new": {unknown} }}"#);
+            fs::write(&settings_path, content).expect("write settings");
+
+            let loaded = AppSettings::load(&settings_path, &temp_dir.path().join("login-entry"));
+
+            assert_eq!(loaded.theme, ThemeSetting::Dark, "{unknown}");
+            assert_eq!(loaded.tray_behavior, TrayBehavior::Disabled, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn the_tray_drop_down_offers_the_current_setting_unchanged() {
+        for behavior in [
+            TrayBehavior::WhenWindowOpen,
+            TrayBehavior::AlwaysRunning {
+                launch_at_login: false,
+            },
+            TrayBehavior::AlwaysRunning {
+                launch_at_login: true,
+            },
+            TrayBehavior::Disabled,
+        ] {
+            assert!(behavior.choices().contains(&behavior), "{behavior:?}");
+        }
+    }
+
+    #[test]
+    fn the_tray_setting_is_written_as_the_two_fields_every_release_reads() {
+        for (behavior, name, launch_at_login) in [
+            (TrayBehavior::WhenWindowOpen, "WhenWindowOpen", false),
+            (
+                TrayBehavior::AlwaysRunning {
+                    launch_at_login: false,
+                },
+                "AlwaysRunning",
+                false,
+            ),
+            (
+                TrayBehavior::AlwaysRunning {
+                    launch_at_login: true,
+                },
+                "AlwaysRunning",
+                true,
+            ),
+            (TrayBehavior::Disabled, "Disabled", false),
+        ] {
+            let settings = AppSettings {
+                tray_behavior: behavior,
+                ..AppSettings::default()
+            };
+
+            let json = settings.to_json().expect("serialize settings");
+            let value: serde_json::Value = serde_json::from_slice(&json).expect("read them back");
+            assert_eq!(value["tray_behavior"], name);
+            assert_eq!(value["launch_at_login"], launch_at_login);
+        }
     }
 
     #[test]
@@ -237,7 +393,7 @@ mod tests {
         )
         .expect("write legacy settings");
 
-        let loaded = AppSettings::load(&settings_path);
+        let loaded = AppSettings::load(&settings_path, &temp_dir.path().join("login-entry"));
 
         assert!(!loaded.shell_flag(BackendKind::Fnm, &flag("use_on_cd", true)));
         assert!(loaded.shell_flag(BackendKind::Fnm, &flag("corepack_enabled", false)));
@@ -251,7 +407,7 @@ mod tests {
         let settings_path = temp_dir.path().join("settings.json");
         fs::write(&settings_path, "{ invalid json ").expect("write invalid settings");
 
-        let loaded = AppSettings::load(&settings_path);
+        let loaded = AppSettings::load(&settings_path, &temp_dir.path().join("login-entry"));
 
         assert_eq!(loaded.theme, ThemeSetting::System);
         assert!(!settings_path.exists());
@@ -280,7 +436,7 @@ mod tests {
             settings.save(&settings_path).expect("save settings");
         }
 
-        let loaded = AppSettings::load(&settings_path);
+        let loaded = AppSettings::load(&settings_path, &temp_dir.path().join("login-entry"));
         assert_eq!(loaded.theme, ThemeSetting::Light);
         assert_eq!(loaded.preferred_backend, Some(BackendKind::Pnpm));
         assert!(!loaded.shell_flag(BackendKind::Fnm, &flag("use_on_cd", true)));

@@ -103,10 +103,14 @@ mod tests {
     use crate::settings::TrayBehavior;
     use crate::tray;
 
+    const ALWAYS: TrayBehavior = TrayBehavior::AlwaysRunning {
+        launch_at_login: false,
+    };
+
     /// An app looking for a tray host; the request is number 1.
     fn looking_for_host(startup: bool) -> Versi {
         let mut app = test_app();
-        app.settings.tray_behavior = TrayBehavior::AlwaysRunning;
+        app.settings.tray_behavior = ALWAYS;
         app.settings.start_minimized = true;
         let _ = app.start_tray(startup);
         app
@@ -134,7 +138,7 @@ mod tests {
     fn the_startup_answer_is_ignored_once_the_tray_was_turned_off_and_on() {
         let mut app = looking_for_host(true);
         let _ = app.update(Message::TrayBehaviorChanged(TrayBehavior::Disabled));
-        let _ = app.update(Message::TrayBehaviorChanged(TrayBehavior::AlwaysRunning));
+        let _ = app.update(Message::TrayBehaviorChanged(ALWAYS));
 
         answer(&mut app, true, true);
 
@@ -147,7 +151,7 @@ mod tests {
     fn a_missing_host_is_not_reported_by_a_superseded_look_up() {
         let mut app = looking_for_host(false);
         let _ = app.update(Message::TrayBehaviorChanged(TrayBehavior::Disabled));
-        let _ = app.update(Message::TrayBehaviorChanged(TrayBehavior::AlwaysRunning));
+        let _ = app.update(Message::TrayBehaviorChanged(ALWAYS));
 
         answer(&mut app, false, false);
 

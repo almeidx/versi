@@ -61,14 +61,60 @@ impl Versi {
         self.check_for_app_update()
     }
 
-    pub(super) fn handle_tray_behavior_changed(&mut self, behavior: TrayBehavior) -> Task<Message> {
+    /// Changes the tray and launch at login together, or, when the system refuses the latter,
+    /// neither.
+    pub(super) fn handle_tray_behavior_changed(
+        &mut self,
+        mut behavior: TrayBehavior,
+    ) -> Task<Message> {
         let old_behavior = self.settings.tray_behavior;
-        self.settings.tray_behavior = behavior;
+        let login_entry = &self.paths.login_entry;
 
-        if behavior != TrayBehavior::AlwaysRunning && self.settings.launch_at_login {
-            self.handle_launch_at_login_toggled(false);
+        let changed = match (old_behavior, behavior) {
+            (
+                TrayBehavior::AlwaysRunning {
+                    launch_at_login: old,
+                },
+                TrayBehavior::AlwaysRunning { launch_at_login },
+            ) if launch_at_login != old => {
+                platform::set_launch_at_login(login_entry, launch_at_login)
+            }
+            // Only unticking the box removes an entry the desktop made.
+            (
+                TrayBehavior::AlwaysRunning {
+                    launch_at_login: true,
+                },
+                TrayBehavior::WhenWindowOpen | TrayBehavior::Disabled,
+            ) if platform::is_own_login_entry(login_entry) => {
+                platform::set_launch_at_login(login_entry, false)
+            }
+            (
+                TrayBehavior::WhenWindowOpen | TrayBehavior::Disabled,
+                TrayBehavior::AlwaysRunning { .. },
+            ) => {
+                behavior = TrayBehavior::AlwaysRunning {
+                    launch_at_login: platform::launches_at_login(login_entry),
+                };
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        if let Err(error) = changed {
+            log::error!("Failed to set launch at login: {error}");
+            if let AppState::Main(state) = &mut self.state {
+                let change = if behavior.launches_at_login() {
+                    "on"
+                } else {
+                    "off"
+                };
+                state.report_error(format!(
+                    "Nothing was changed: could not turn {change} launch at login: {error}."
+                ));
+            }
+            return Task::none();
         }
 
+        self.settings.tray_behavior = behavior;
         self.save_settings();
 
         if behavior == TrayBehavior::Disabled {
@@ -77,22 +123,6 @@ impl Versi {
             return self.start_tray(false);
         }
         Task::none()
-    }
-
-    /// The setting follows what the system accepted; a refusal is reported.
-    pub(super) fn handle_launch_at_login_toggled(&mut self, enabled: bool) {
-        match platform::set_launch_at_login(enabled) {
-            Ok(()) => {
-                self.settings.launch_at_login = enabled;
-                self.save_settings();
-            }
-            Err(error) => {
-                log::error!("Failed to set launch at login: {error}");
-                if let AppState::Main(state) = &mut self.state {
-                    state.report_error(format!("Failed to change launch at login: {error}."));
-                }
-            }
-        }
     }
 
     pub(super) fn load_log_file_size(&self) -> Task<Message> {

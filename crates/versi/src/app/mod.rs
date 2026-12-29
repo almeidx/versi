@@ -251,6 +251,7 @@ fn test_app() -> Versi {
             config_dir: "/nonexistent/versi-test/config".into(),
             cache_dir: "/nonexistent/versi-test/cache".into(),
             data_dir: "/nonexistent/versi-test/data".into(),
+            login_entry: "/nonexistent/versi-test/login-entry".into(),
         },
         settings_saver: BackgroundSaver::new(|_| {}),
         cache_saver: BackgroundSaver::new(|_| {}),
