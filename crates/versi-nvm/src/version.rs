@@ -12,12 +12,7 @@ pub(crate) fn parse_installed_versions(output: &str) -> Vec<InstalledVersion> {
             let resolved = after_arrow
                 .rsplit_once("(-> ")
                 .map_or(after_arrow, |(_, inner)| inner.trim_end_matches(')'));
-            let version_str = resolved
-                .trim()
-                .trim_start_matches('v')
-                .split(|c: char| !c.is_ascii_digit() && c != '.')
-                .next()
-                .unwrap_or("");
+            let version_str = resolved.split_whitespace().next().unwrap_or("");
             if let Ok(v) = version_str.parse() {
                 default_version = Some(v);
             }
@@ -62,10 +57,8 @@ pub(crate) fn parse_remote_versions(output: &str) -> Vec<RemoteVersion> {
     let mut versions = Vec::new();
 
     for line in output.lines() {
-        let version_part = line.trim().trim_start_matches('v');
-        let (version_str, rest) = version_part
-            .split_once(|c: char| !c.is_ascii_digit() && c != '.')
-            .unwrap_or((version_part, ""));
+        let line = line.trim().trim_start_matches("->").trim_start();
+        let (version_str, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         if version_str.is_empty() {
             continue;
         }
@@ -107,8 +100,25 @@ mod tests {
     }
 
     #[test]
+    fn parse_installed_versions_reads_an_alpha_release_that_is_the_default() {
+        let output = "->v27.0.0-alpha.0.6.0 *\n       v26.15.1 *\ndefault -> --only=alpha v27.0.0-alpha.0.6.0 (-> v27.0.0-alpha.0.6.0 *)\n";
+        let versions: Vec<_> = parse_installed_versions(output)
+            .into_iter()
+            .map(|v| (v.version.to_string(), v.is_default))
+            .collect();
+
+        assert_eq!(
+            versions,
+            [
+                ("v27.0.0-alpha.0.6.0".to_string(), true),
+                ("v26.15.1".to_string(), false)
+            ]
+        );
+    }
+
+    #[test]
     fn parse_remote_versions_reads_lts_annotations() {
-        let output = "        v18.19.0   (LTS: Hydrogen)\n        v20.11.0   (Latest LTS: Iron)\n        v21.0.0\n";
+        let output = "        v18.19.0   (LTS: Hydrogen)\n->      v20.11.0   (Latest LTS: Iron) *\n        v21.0.0\nv27.0.0-alpha.0.6.0                            (Latest: node)\n";
         let versions: Vec<_> = parse_remote_versions(output)
             .into_iter()
             .map(|v| (v.version.to_string(), v.lts_codename))
@@ -120,6 +130,7 @@ mod tests {
                 ("v18.19.0".to_string(), Some("Hydrogen".to_string())),
                 ("v20.11.0".to_string(), Some("Iron".to_string())),
                 ("v21.0.0".to_string(), None),
+                ("v27.0.0-alpha.0.6.0".to_string(), None),
             ]
         );
     }

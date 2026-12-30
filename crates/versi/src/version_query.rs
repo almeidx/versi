@@ -8,8 +8,9 @@ const RESULT_LIMIT: usize = 50;
 
 /// Versions matching `query`, newest first, one per minor line.
 ///
-/// A query is a version prefix (`22`, `v22.1`), an LTS codename (`jod`, `lts/jod`), `lts` for
-/// the newest release of every LTS line, or `latest` for the newest release overall.
+/// A query is a version prefix (`22`, `v22.1`, `27.0.0-alpha`), an LTS codename (`jod`,
+/// `lts/jod`), `lts` for the newest release of every LTS line, or `latest` for the newest
+/// release overall, which an alpha release is not.
 pub fn search<'a>(versions: &'a [RemoteVersion], query: &str) -> Vec<&'a RemoteVersion> {
     let query = query.trim().to_lowercase();
 
@@ -17,6 +18,7 @@ pub fn search<'a>(versions: &'a [RemoteVersion], query: &str) -> Vec<&'a RemoteV
         "" => Vec::new(),
         "latest" | "current" | "stable" => versions
             .iter()
+            .filter(|version| !version.version.is_alpha())
             .max_by_key(|version| version.version)
             .into_iter()
             .collect(),
@@ -30,12 +32,11 @@ pub fn search<'a>(versions: &'a [RemoteVersion], query: &str) -> Vec<&'a RemoteV
             let codename = query.strip_prefix("lts/").unwrap_or(&query);
             let number = query.strip_prefix('v').unwrap_or(&query);
             if number.starts_with(|c: char| c.is_ascii_digit()) {
+                let prefix = format!("v{number}");
                 newest_per(
-                    versions.iter().filter(|version| {
-                        let version = version.version;
-                        format!("{}.{}.{}", version.major, version.minor, version.patch)
-                            .starts_with(number)
-                    }),
+                    versions
+                        .iter()
+                        .filter(|version| version.version.to_string().starts_with(&prefix)),
                     |version| (version.version.major, version.version.minor),
                 )
             } else {
@@ -89,6 +90,8 @@ mod tests {
 
     fn sample() -> Vec<versi_backend::RemoteVersion> {
         vec![
+            remote("v27.0.0-alpha.0.6.0", None),
+            remote("v27.0.0-alpha.0.5.0", None),
             remote("v24.22.3", Some("Krypton")),
             remote("v24.1.0", None),
             remote("v22.12.0", Some("Jod")),
@@ -106,6 +109,15 @@ mod tests {
             vec!["v22.12.0", "v22.11.1", "v22.1.0"]
         );
         assert_eq!(found(&sample(), "v22.11"), vec!["v22.11.1"]);
+    }
+
+    #[test]
+    fn a_release_line_in_alpha_is_found_by_its_number() {
+        assert_eq!(found(&sample(), "27"), vec!["v27.0.0-alpha.0.6.0"]);
+        assert_eq!(
+            found(&sample(), "27.0.0-alpha.0.5"),
+            vec!["v27.0.0-alpha.0.5.0"]
+        );
     }
 
     #[test]

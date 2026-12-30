@@ -26,8 +26,13 @@ OUT
 OUT
       ;;
     alias)
+      if [[ "${2:-}" == --* && -e "$NVM_DIR/before-0.41" ]]; then
+        echo "Unsupported option \"$2\"." >&2
+        return 55
+      fi
       if [[ "${1:-}" == "default" && -n "${2:-}" ]]; then
-        echo "alias default $2" >> "$log_file"
+        shift
+        echo "alias default $*" >> "$log_file"
         return 0
       fi
       echo "unsupported alias invocation" >&2
@@ -88,6 +93,22 @@ async fn nvm_backend_executes_mock_commands_and_parses_output() {
     assert_eq!(
         log,
         "install v20.11.1\nuninstall v18.19.1\nalias default v20.11.1\n"
+    );
+}
+
+#[tokio::test]
+async fn an_alpha_default_asks_nvm_to_resolve_alphas_where_nvm_can() {
+    let alpha = "v27.0.0-alpha.0.6.0";
+    let (nvm_dir, backend, log_path) = mock_backend();
+
+    backend.set_default(alpha).await.expect("set default");
+    fs::write(nvm_dir.path().join("before-0.41"), "").expect("mark the mock as an old nvm");
+    backend.set_default(alpha).await.expect("set default");
+
+    let log = fs::read_to_string(log_path).expect("read command log");
+    assert_eq!(
+        log,
+        format!("alias default --only=alpha {alpha}\nalias default {alpha}\n")
     );
 }
 

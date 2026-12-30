@@ -8,6 +8,8 @@ const SCHEDULE_URL: &str = "https://raw.githubusercontent.com/nodejs/Release/mai
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct VersionSchedule {
+    /// The line's first release. From Node.js 27 on, alpha releases come out before it.
+    pub start: Option<String>,
     pub lts: Option<String>,
     pub maintenance: Option<String>,
     pub end: String,
@@ -64,6 +66,7 @@ mod tests {
             versions: HashMap::from([(
                 16,
                 VersionSchedule {
+                    start: Some("2021-04-20".to_string()),
                     lts: Some("2021-10-26".to_string()),
                     maintenance: Some("2022-10-18".to_string()),
                     end: "2023-09-11".to_string(),

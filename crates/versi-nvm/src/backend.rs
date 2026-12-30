@@ -44,6 +44,8 @@ impl NvmBackend {
         let output = Command::new("bash")
             .args(["-c", script, "bash"])
             .env("NVM_DIR", &self.nvm_dir)
+            // nvm 0.41 and later leaves alpha releases out of everything unless asked for them.
+            .env("NVM_ONLY", "alpha,lts,non-lts,iojs")
             .env("TERM", "dumb")
             .env("NO_COLOR", "1")
             .args(nvm_args)
@@ -92,6 +94,17 @@ impl VersionManager for NvmBackend {
 
     async fn set_default(&self, version: &str) -> Result<(), BackendError> {
         info!("nvm: setting default version to {version}");
+        // The user's shells leave alpha releases out, so an alias to one resolves there only if
+        // the alias itself asks for them. nvm before 0.41 rejects the option, and does not need
+        // it.
+        if version.contains("-alpha.")
+            && self
+                .execute(&["alias", "default", "--only=alpha", version])
+                .await
+                .is_ok()
+        {
+            return Ok(());
+        }
         self.execute(&["alias", "default", version]).await?;
         Ok(())
     }

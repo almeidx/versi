@@ -8,9 +8,12 @@ use versi_core::ReleaseSchedule;
 
 use crate::state::{Operation, Update};
 
-/// Where a release line is in its life cycle.
+/// Where a release line is in its life cycle. A line up to Node.js 26 starts as Current, and
+/// only an even one goes on to LTS and Maintenance. From Node.js 27 on, every line starts in
+/// Alpha and stays LTS until its end of life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
+    Alpha,
     Current,
     Lts,
     Maintenance,
@@ -20,6 +23,7 @@ pub enum Phase {
 impl Phase {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Alpha => "Alpha",
             Self::Current => "Current",
             Self::Lts => "LTS",
             Self::Maintenance => "Maintenance",
@@ -36,14 +40,16 @@ pub fn phase(schedule: Option<&ReleaseSchedule>, major: u32, today: NaiveDate) -
         return Some(Phase::EndOfLife);
     }
     let line = schedule.versions.get(&major)?;
-    let reached = |date: Option<&String>| {
+    let date = |date: Option<&String>| {
         date.and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
-            .is_some_and(|date| date <= today)
     };
+    let reached = |text: Option<&String>| date(text).is_some_and(|date| date <= today);
     Some(if reached(line.maintenance.as_ref()) {
         Phase::Maintenance
     } else if reached(line.lts.as_ref()) {
         Phase::Lts
+    } else if date(line.start.as_ref()).is_some_and(|start| today < start) {
+        Phase::Alpha
     } else {
         Phase::Current
     })
@@ -147,7 +153,7 @@ pub fn older_in_major(installed: &[InstalledVersion], major: u32) -> Vec<NodeVer
 }
 
 /// Release lines supported on `today` with nothing installed, newest first, as the version to
-/// install.
+/// install. For a line that has only alpha releases so far, that is its newest alpha.
 pub fn installable_lines(
     installed: &[InstalledVersion],
     latest_by_major: &HashMap<u32, NodeVersion>,
@@ -217,6 +223,26 @@ mod tests {
         assert_eq!(on(2026, 10, 20), Some(Phase::Maintenance));
         assert_eq!(on(2027, 4, 30), Some(Phase::EndOfLife));
         assert_eq!(phase(None, 22, today()), None);
+    }
+
+    #[test]
+    fn a_release_line_from_node_27_on_starts_in_alpha_and_stays_lts_until_end_of_life() {
+        let schedule: ReleaseSchedule = serde_json::from_value(serde_json::json!({
+            "versions": {
+                "27": { "alpha": "2026-10-28", "start": "2027-04-22", "lts": "2027-10-20", "end": "2030-04-30", "codename": "" }
+            }
+        }))
+        .unwrap();
+        let on = |year, month, day| {
+            let date = NaiveDate::from_ymd_opt(year, month, day).unwrap();
+            phase(Some(&schedule), 27, date)
+        };
+
+        assert_eq!(on(2027, 4, 21), Some(Phase::Alpha));
+        assert_eq!(on(2027, 4, 22), Some(Phase::Current));
+        assert_eq!(on(2027, 10, 20), Some(Phase::Lts));
+        assert_eq!(on(2030, 4, 29), Some(Phase::Lts));
+        assert_eq!(on(2030, 4, 30), Some(Phase::EndOfLife));
     }
 
     #[test]
@@ -342,12 +368,29 @@ mod tests {
     #[test]
     fn installable_lines_are_supported_majors_with_nothing_installed() {
         let installed = [installed("v22.3.0", false)];
-        let latest = latest(&["v24.1.0", "v22.8.0", "v16.20.2"]);
+        let latest = latest(&["v27.0.0-alpha.0.6.0", "v24.1.0", "v22.8.0", "v16.20.2"]);
         let schedule = schedule_with_eol_major(16);
 
         assert_eq!(
             installable_lines(&installed, &latest, Some(&schedule), today()),
-            vec![version("v24.1.0")]
+            vec![version("v27.0.0-alpha.0.6.0"), version("v24.1.0")]
         );
+    }
+
+    #[test]
+    fn an_installed_alpha_updates_to_newer_alphas_and_then_to_the_release() {
+        let installed = [installed("v27.0.0-alpha.0.5.0", false)];
+        let update_to = |latest_release: &str| {
+            updates(&installed, &latest(&[latest_release]))
+                .first()
+                .map(|update| update.to)
+        };
+
+        assert_eq!(
+            update_to("v27.0.0-alpha.0.6.0"),
+            Some(version("v27.0.0-alpha.0.6.0"))
+        );
+        assert_eq!(update_to("v27.0.0"), Some(version("v27.0.0")));
+        assert_eq!(update_to("v27.0.0-alpha.0.5.0"), None);
     }
 }

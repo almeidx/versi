@@ -17,7 +17,7 @@ use super::widgets::{self, SEMIBOLD, fill, horizontal_line, muted, push};
 pub const SEARCH_INPUT_ID: &str = "search-input";
 pub const LIST_ID: &str = "version-list";
 
-const COL_VERSION: f32 = 150.0;
+const COL_VERSION: f32 = 170.0;
 const COL_DATE: f32 = 90.0;
 const COL_ACTIONS: f32 = 190.0;
 const ROW_HEIGHT: f32 = 32.0;
@@ -151,25 +151,35 @@ fn data_notice(state: &MainState) -> Option<Element<'_, Message>> {
     )
 }
 
-/// The four columns every table row shares.
+/// The four columns every table row shares. A row without a date gives that room to its
+/// actions.
 fn cells<'a>(
     version: impl Into<Element<'a, Message>>,
     status: impl Into<Element<'a, Message>>,
-    date: impl Into<Element<'a, Message>>,
+    date: Option<Element<'a, Message>>,
     actions: impl Into<Element<'a, Message>>,
 ) -> iced::widget::Row<'a, Message> {
-    row![
+    const SPACING: f32 = 12.0;
+
+    let mut cells = row![
         container(version).width(COL_VERSION),
         container(status).width(Length::Fill).clip(true),
-        container(date).width(COL_DATE),
-        container(actions)
-            .width(COL_ACTIONS)
-            .align_x(Alignment::End),
-    ]
-    .spacing(12)
-    .padding([0, 12])
-    .height(ROW_HEIGHT)
-    .align_y(Alignment::Center)
+    ];
+    let mut actions_width = COL_ACTIONS;
+    match date {
+        Some(date) => cells = cells.push(container(date).width(COL_DATE)),
+        None => actions_width += COL_DATE + SPACING,
+    }
+    cells
+        .push(
+            container(actions)
+                .width(actions_width)
+                .align_x(Alignment::End),
+        )
+        .spacing(SPACING)
+        .padding([0, 12])
+        .height(ROW_HEIGHT)
+        .align_y(Alignment::Center)
 }
 
 fn table_header<'a>() -> Element<'a, Message> {
@@ -178,7 +188,7 @@ fn table_header<'a>() -> Element<'a, Message> {
         cells(
             title("Version"),
             title("Status"),
-            title("Released"),
+            Some(title("Released").into()),
             Space::new(),
         )
         .height(24),
@@ -280,7 +290,9 @@ fn line_status<'a>(state: &MainState, major: u32) -> Element<'a, Message> {
     let phase = plan::phase(schedule, major, state.today);
     let codename = schedule
         .and_then(|schedule| schedule.versions.get(&major))
-        .and_then(|line| line.codename.as_deref());
+        .and_then(|line| line.codename.as_deref())
+        // The schedule has an empty codename for a line that is not named yet.
+        .filter(|codename| !codename.is_empty());
     let label = match (phase, codename) {
         (Some(phase @ (plan::Phase::Lts | plan::Phase::Maintenance)), Some(codename)) => {
             format!("{} · {codename}", phase.label())
@@ -336,7 +348,7 @@ fn group_row<'a>(state: &'a MainState, versions: &'a [InstalledVersion]) -> Elem
             .spacing(6)
             .align_y(Alignment::Center),
         status,
-        Space::new(),
+        None,
         actions,
     );
 
@@ -434,7 +446,7 @@ fn installed_row<'a>(
         cells(
             row![Space::new().width(INDENT), text(version.to_string())],
             status,
-            release_date(state, version),
+            Some(release_date(state, version)),
             actions,
         ),
     )
@@ -473,7 +485,7 @@ fn installable_row(state: &MainState, latest: NodeVersion) -> Element<'_, Messag
     mouse_area(cells(
         text(format!("Node {}", latest.major)).font(SEMIBOLD),
         line_status(state, latest.major),
-        release_date(state, latest),
+        Some(release_date(state, latest)),
         install_action(
             state,
             latest,
@@ -547,7 +559,7 @@ fn search_row<'a>(state: &'a MainState, remote: &'a RemoteVersion) -> Element<'a
         cells(
             text(version.to_string()),
             status,
-            release_date(state, version),
+            Some(release_date(state, version)),
             actions,
         ),
     )
