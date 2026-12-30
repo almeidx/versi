@@ -3,6 +3,11 @@
 All notable changes to this project will be documented in this file.
 
 
+## [1.2.0] - 2026-12-30
+
+- fix: find, install and label Node.js 27 alpha releases
+- test: cover rules that need several state machines at once (#253)
+
 ## [1.1.0] - 2026-12-29
 
 - fix: make hiding and reopening the window from the tray work on Wayland (#251)
